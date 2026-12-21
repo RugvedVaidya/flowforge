@@ -1,0 +1,222 @@
+
+package com.flowforge.core.execution;
+
+import com.flowforge.core.task.TaskDefinition;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class TaskExecutionTest {
+
+    private TaskDefinition createTask() {
+        return new TaskDefinition(
+                "task-1",
+                "Process Payment"
+        );
+    }
+
+    @Test
+    void shouldCreateExecutionInPendingState() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        assertEquals(TaskStatus.PENDING, execution.getStatus());
+        assertNotNull(execution.getId());
+        assertNotNull(execution.getCreatedAt());
+        assertNull(execution.getStartedAt());
+        assertNull(execution.getFinishedAt());
+        assertNull(execution.getFailureMessage());
+    }
+
+    @Test
+    void shouldRejectNullTaskDefinition() {
+
+        assertThrows(
+                NullPointerException.class,
+                () -> new TaskExecution(null)
+        );
+    }
+
+    @Test
+    void shouldGenerateUniqueExecutionIds() {
+
+        TaskExecution first = new TaskExecution(createTask());
+        TaskExecution second = new TaskExecution(createTask());
+
+        assertNotEquals(first.getId(), second.getId());
+    }
+
+    @Test
+    void shouldMovePendingTaskToReady() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        execution.markReady();
+
+        assertEquals(TaskStatus.READY, execution.getStatus());
+    }
+
+    @Test
+    void shouldMoveReadyTaskToRunning() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        execution.markReady();
+        execution.start();
+
+        assertEquals(TaskStatus.RUNNING, execution.getStatus());
+        assertNotNull(execution.getStartedAt());
+    }
+
+    @Test
+    void shouldCompleteRunningTask() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        execution.markReady();
+        execution.start();
+        execution.complete();
+
+        assertEquals(TaskStatus.COMPLETED, execution.getStatus());
+        assertNotNull(execution.getFinishedAt());
+        assertNull(execution.getFailureMessage());
+    }
+
+    @Test
+    void shouldFailRunningTask() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        execution.markReady();
+        execution.start();
+        execution.fail("Payment gateway unavailable");
+
+        assertEquals(TaskStatus.FAILED, execution.getStatus());
+        assertEquals(
+                "Payment gateway unavailable",
+                execution.getFailureMessage()
+        );
+        assertNotNull(execution.getFinishedAt());
+    }
+
+    @Test
+    void shouldRejectEmptyFailureMessage() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        execution.markReady();
+        execution.start();
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> execution.fail(" ")
+        );
+
+        assertEquals(TaskStatus.RUNNING, execution.getStatus());
+    }
+
+    @Test
+    void shouldCancelPendingTask() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        execution.cancel();
+
+        assertEquals(TaskStatus.CANCELLED, execution.getStatus());
+        assertNotNull(execution.getFinishedAt());
+    }
+
+    @Test
+    void shouldCancelReadyTask() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        execution.markReady();
+        execution.cancel();
+
+        assertEquals(TaskStatus.CANCELLED, execution.getStatus());
+    }
+
+    @Test
+    void shouldRejectStartingPendingTask() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        assertThrows(
+                IllegalStateException.class,
+                execution::start
+        );
+
+        assertEquals(TaskStatus.PENDING, execution.getStatus());
+    }
+
+    @Test
+    void shouldRejectCompletingTaskThatHasNotStarted() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        assertThrows(
+                IllegalStateException.class,
+                execution::complete
+        );
+    }
+
+    @Test
+    void shouldRejectCancellingRunningTask() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        execution.markReady();
+        execution.start();
+
+        assertThrows(
+                IllegalStateException.class,
+                execution::cancel
+        );
+
+        assertEquals(TaskStatus.RUNNING, execution.getStatus());
+    }
+
+    @Test
+    void shouldRejectCompletingTaskTwice() {
+
+        TaskExecution execution =
+                new TaskExecution(createTask());
+
+        execution.markReady();
+        execution.start();
+        execution.complete();
+
+        assertThrows(
+                IllegalStateException.class,
+                execution::complete
+        );
+
+        assertEquals(TaskStatus.COMPLETED, execution.getStatus());
+    }
+
+    @Test
+    void shouldIdentifyTerminalStatuses() {
+
+        assertTrue(TaskStatus.COMPLETED.isTerminal());
+        assertTrue(TaskStatus.FAILED.isTerminal());
+        assertTrue(TaskStatus.CANCELLED.isTerminal());
+
+        assertFalse(TaskStatus.PENDING.isTerminal());
+        assertFalse(TaskStatus.READY.isTerminal());
+        assertFalse(TaskStatus.RUNNING.isTerminal());
+    }
+}

@@ -1,0 +1,106 @@
+package com.flowforge.core.workflow;
+
+import com.flowforge.core.execution.TaskExecution;
+import com.flowforge.core.execution.TaskStatus;
+import java.time.Instant;
+import java.util.*;
+
+public final class WorkflowExecution {
+    
+    private final UUID id;
+    private final WorkflowDefinition workflowDefinition;
+    private final Instant createdAt;
+    private final Map<String, TaskExecution> taskExecutions;
+
+    public WorkflowExecution(WorkflowDefinition workflowDefinition) {
+
+        this.workflowDefinition = Objects.requireNonNull(workflowDefinition, "workflow definition cannot be null");
+
+        this.id = UUID.randomUUID();
+        this.createdAt = Instant.now();
+        this.taskExecutions = new LinkedHashMap<>();
+
+        for(String taskId : workflowDefinition.getTaskIds()) {
+            TaskExecution execution = new TaskExecution(workflowDefinition.getTask(taskId));
+            taskExecutions.put(taskId, execution);
+        }
+
+        for(String taskId : workflowDefinition.getTaskIds()) {
+            if(areAllDependenciesCompleted(taskId)) {
+                taskExecutions.get(taskId).markReady();
+            }
+        }
+    }
+
+    public synchronized void startTask(String taskId) {
+        getExecution(taskId).start();
+    }
+
+    public synchronized void completeTask(String taskId) {
+        getExecution(taskId).complete();
+
+        for(String successorId : workflowDefinition.getSuccessors(taskId)) {
+            if(areAllDependenciesCompleted(successorId)) {
+                taskExecutions.get(successorId).markReady();
+            }
+        }
+    }
+
+    public synchronized void failTask(String taskId, String failureMessage) {
+        getExecution(taskId).fail(failureMessage);
+    }
+
+    public synchronized void cancelTask(String taskId) {
+        getExecution(taskId).cancel();
+    }
+
+    public synchronized TaskStatus getTaskStatus(String taskId) {
+        return getExecution(taskId).getStatus();
+    }
+
+    public synchronized Map<String, TaskStatus> getTaskStatuses() {
+
+        Map<String, TaskStatus> statuses = new LinkedHashMap<>();
+
+        for(Map.Entry<String, TaskExecution> entry : taskExecutions.entrySet()) {
+            statuses.put(entry.getKey(), entry.getValue().getStatus());
+        }
+
+        return Collections.unmodifiableMap(statuses);
+    }
+
+    private TaskExecution getExecution(String taskId) {
+
+        TaskExecution execution = taskExecutions.get(taskId);
+
+        if(execution == null) {
+            throw new IllegalArgumentException("task does not exist in this workflow : " + taskId);
+        }
+        return execution;
+    }
+
+    private boolean areAllDependenciesCompleted(String taskId) {
+
+        for(String candidateId : workflowDefinition.getTaskIds()) {
+
+            if(workflowDefinition.getSuccessors(candidateId).contains(taskId)) {
+                if(taskExecutions.get(candidateId).getStatus() != TaskStatus.COMPLETED){
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    public UUID getId() {
+        return id;
+    }
+
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+
+    public WorkflowDefinition getWorkflowDefinition() {
+        return workflowDefinition;
+    }
+}

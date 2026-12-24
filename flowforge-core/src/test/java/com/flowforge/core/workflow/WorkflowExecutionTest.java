@@ -1,16 +1,12 @@
-
 package com.flowforge.core.workflow;
 
 import com.flowforge.core.dag.DAG;
 import com.flowforge.core.dag.DAGNode;
 import com.flowforge.core.execution.TaskStatus;
 import com.flowforge.core.task.TaskDefinition;
-
 import org.junit.jupiter.api.Test;
-
 import java.util.LinkedHashMap;
 import java.util.Map;
-
 import static org.junit.jupiter.api.Assertions.*;
 
 class WorkflowExecutionTest {
@@ -19,18 +15,12 @@ class WorkflowExecutionTest {
 
         DAG dag = new DAG();
 
-        Map<String, TaskDefinition> tasks =
-                new LinkedHashMap<>();
-
+        Map<String, TaskDefinition> tasks = new LinkedHashMap<>();
         String[] taskIds = {"A", "B", "C", "D"};
 
         for (String taskId : taskIds) {
 
-            TaskDefinition task = new TaskDefinition(
-                    taskId,
-                    "Task " + taskId
-            );
-
+            TaskDefinition task = new TaskDefinition(taskId, "Task " + taskId);
             tasks.put(taskId, task);
             dag.addNode(new DAGNode(taskId));
         }
@@ -40,13 +30,7 @@ class WorkflowExecutionTest {
         dag.addEdge("B", "D");
         dag.addEdge("C", "D");
 
-        return new WorkflowDefinition(
-                "workflow-1",
-                "Data Processing Workflow",
-                1,
-                tasks,
-                dag
-        );
+        return new WorkflowDefinition("workflow-1", "Data Processing Workflow", 1, tasks, dag);
     }
 
     private WorkflowExecution createExecution() {
@@ -68,9 +52,8 @@ class WorkflowExecutionTest {
     void shouldStartReadyTask() {
 
         WorkflowExecution execution = createExecution();
-
         execution.startTask("A");
-
+         
         assertEquals(TaskStatus.RUNNING, execution.getTaskStatus("A"));
     }
 
@@ -79,11 +62,7 @@ class WorkflowExecutionTest {
 
         WorkflowExecution execution = createExecution();
 
-        assertThrows(
-                IllegalStateException.class,
-                () -> execution.startTask("B")
-        );
-
+        assertThrows(IllegalStateException.class, () -> execution.startTask("B"));
         assertEquals(TaskStatus.PENDING, execution.getTaskStatus("B"));
     }
 
@@ -108,7 +87,6 @@ class WorkflowExecutionTest {
 
         execution.startTask("A");
         execution.completeTask("A");
-
         execution.startTask("B");
         execution.completeTask("B");
 
@@ -139,23 +117,15 @@ class WorkflowExecutionTest {
 
         WorkflowExecution execution = createExecution();
 
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> execution.startTask("UNKNOWN")
-        );
+        assertThrows(IllegalArgumentException.class, () -> execution.startTask("UNKNOWN"));
     }
 
     @Test
     void shouldReturnImmutableTaskStatusSnapshot() {
 
         WorkflowExecution execution = createExecution();
+        Map<String, TaskStatus> statuses = execution.getTaskStatuses();
 
-        Map<String, TaskStatus> statuses =
-                execution.getTaskStatuses();
-
-        assertThrows(
-                UnsupportedOperationException.class,
-                () -> statuses.put("E", TaskStatus.READY)
-        );
+        assertThrows(UnsupportedOperationException.class, () -> statuses.put("E", TaskStatus.READY));
     }
 }

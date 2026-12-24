@@ -103,4 +103,22 @@ public final class WorkflowDefinition {
 
         return dependencies.get(taskId);
     }
+
+    public Set<String> getPredecessors(String taskId) {
+
+        if(!tasks.containsKey(taskId)) {
+            throw new IllegalArgumentException("task does not exists : " + taskId);
+        }
+
+        Set<String> predecessors = new LinkedHashSet<>();
+
+        for(Map.Entry<String, Set<String>> entry : dependencies.entrySet()) {
+            
+            if(entry.getValue().contains(taskId)) {
+                predecessors.add(entry.getKey());
+            }
+        }
+
+        return Collections.unmodifiableSet(predecessors);
+    }
 }

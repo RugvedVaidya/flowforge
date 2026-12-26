@@ -2,16 +2,21 @@ package com.flowforge.core.execution;
 
 import com.flowforge.core.task.TaskDefinition;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
 public final class TaskExecution {
-    
+
     private final UUID id;
     private final TaskDefinition taskDefinition;
+    private final RetryPolicy retryPolicy;
     private final Instant createdAt;
-
+    private final List<TaskAttempt> attempts;
     private TaskStatus status;
     private Instant startedAt;
     private Instant finishedAt;
@@ -19,11 +24,35 @@ public final class TaskExecution {
 
     public TaskExecution(TaskDefinition taskDefinition) {
 
-        this.taskDefinition = Objects.requireNonNull(taskDefinition, "Task Definition cannot be null");
+        this(
+                taskDefinition,
+                new RetryPolicy(
+                        1,
+                        Duration.ZERO,
+                        Duration.ZERO,
+                        1
+                )
+        );
+    }
+
+    public TaskExecution(
+            TaskDefinition taskDefinition,
+            RetryPolicy retryPolicy) {
+
+        this.taskDefinition = Objects.requireNonNull(
+                taskDefinition,
+                "Task definition cannot be null"
+        );
+
+        this.retryPolicy = Objects.requireNonNull(
+                retryPolicy,
+                "Retry policy cannot be null"
+        );
 
         this.id = UUID.randomUUID();
         this.createdAt = Instant.now();
         this.status = TaskStatus.PENDING;
+        this.attempts = new ArrayList<>();
     }
 
     public synchronized void markReady() {
@@ -34,48 +63,119 @@ public final class TaskExecution {
     }
 
     public synchronized void start() {
-        
+
         requireStatus(TaskStatus.READY);
 
+        TaskAttempt attempt = new TaskAttempt(attempts.size() + 1);
+
+        attempt.start();
+
+        attempts.add(attempt);
+
         this.status = TaskStatus.RUNNING;
-        this.startedAt = Instant.now();
+
+        if (startedAt == null) {
+            startedAt = Instant.now();
+        }
     }
 
     public synchronized void complete() {
 
         requireStatus(TaskStatus.RUNNING);
 
+        getCurrentAttempt().complete();
+
         this.status = TaskStatus.COMPLETED;
         this.finishedAt = Instant.now();
+        this.failureMessage = null;
     }
 
     public synchronized void fail(String failureMessage) {
 
         requireStatus(TaskStatus.RUNNING);
 
-        if(failureMessage == null || failureMessage.isBlank()) {
-            throw new IllegalArgumentException("Failure message cannot be null or empty");
+        if (failureMessage == null || failureMessage.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Failure message cannot be null or empty"
+            );
         }
 
-        this.status = TaskStatus.FAILED;
+        getCurrentAttempt().fail(failureMessage);
+
         this.failureMessage = failureMessage;
-        this.finishedAt = Instant.now();
+
+        int currentAttempt = attempts.size();
+
+        if (retryPolicy.canRetry(currentAttempt)) {
+
+            this.status = TaskStatus.RETRY_WAITING;
+
+        } else {
+
+            this.status = TaskStatus.FAILED;
+            this.finishedAt = Instant.now();
+        }
     }
 
-     public synchronized void cancel() {
+    public synchronized void prepareForRetry() {
 
-        if (status != TaskStatus.PENDING && status != TaskStatus.READY) {
-            throw new IllegalStateException("Only pending or ready tasks can be cancelled");
+        requireStatus(TaskStatus.RETRY_WAITING);
+
+        this.status = TaskStatus.READY;
+    }
+
+    public synchronized Duration getNextRetryDelay() {
+
+        requireStatus(TaskStatus.RETRY_WAITING);
+
+        return retryPolicy.getDelayBeforeNextAttempt(
+                attempts.size()
+        );
+    }
+
+    public synchronized void cancel() {
+
+        if (status != TaskStatus.PENDING
+                && status != TaskStatus.READY) {
+
+            throw new IllegalStateException(
+                    "Only pending or ready tasks can be cancelled"
+            );
         }
 
         this.status = TaskStatus.CANCELLED;
         this.finishedAt = Instant.now();
     }
 
+    public synchronized void skip() {
+
+        requireStatus(TaskStatus.PENDING);
+
+        this.status = TaskStatus.SKIPPED;
+        this.finishedAt = Instant.now();
+    }
+
+    private TaskAttempt getCurrentAttempt() {
+
+        if (attempts.isEmpty()) {
+            throw new IllegalStateException(
+                    "No task attempt exists"
+            );
+        }
+
+        return attempts.get(attempts.size() - 1);
+    }
+
     private void requireStatus(TaskStatus expectedStatus) {
 
         if (this.status != expectedStatus) {
-            throw new IllegalStateException("Invalid task state transition. Expected " + expectedStatus + " but found " + this.status);
+
+            throw new IllegalStateException(
+                    "Invalid task state transition. Expected "
+                            + expectedStatus
+                            + " but found "
+                            + this.status
+            );
         }
     }
 
@@ -87,12 +187,12 @@ public final class TaskExecution {
         return taskDefinition;
     }
 
-    public synchronized TaskStatus getStatus() {
-        return status;
-    }
-
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    public synchronized TaskStatus getStatus() {
+        return status;
     }
 
     public synchronized Instant getStartedAt() {
@@ -107,10 +207,18 @@ public final class TaskExecution {
         return failureMessage;
     }
 
-    public synchronized void skip() {
-        requireStatus(TaskStatus.PENDING);
-        this.status = TaskStatus.SKIPPED;
-        this.finishedAt = Instant.now();
+    public synchronized int getAttemptCount() {
+        return attempts.size();
+    }
+
+    public synchronized List<TaskAttempt> getAttempts() {
+
+        return Collections.unmodifiableList(
+                new ArrayList<>(attempts)
+        );
+    }
+
+    public RetryPolicy getRetryPolicy() {
+        return retryPolicy;
     }
 }
- 

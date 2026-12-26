@@ -67,11 +67,29 @@ public class WorkflowRunner {
             }
 
             execution.completeTask(taskId);
-        }, executorService);
+        }, executorService).whenComplete((result, throwable) -> {
+
+            if(throwable != null && execution.getTaskStatus((taskId)) == TaskStatus.PENDING && hasUnsuccessfulPredecessor(taskId, definition, execution)) {
+                execution.skipTasks(taskId);
+            }
+        });
 
         futures.put(taskId, taskFuture);
 
         return  taskFuture;
+    }
+
+    private boolean hasUnsuccessfulPredecessor(String taskId, WorkflowDefinition definition, WorkflowExecution execution) {
+
+        for(String predecessorId : definition.getPredecessors(taskId)) {
+            TaskStatus predecessorStatus = execution.getTaskStatus(predecessorId);
+
+            if(predecessorStatus == TaskStatus.FAILED || predecessorStatus == TaskStatus.SKIPPED || predecessorStatus == TaskStatus.CANCELLED) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void validateActions(WorkflowDefinition definition, Map<String, TaskAction> actions) {

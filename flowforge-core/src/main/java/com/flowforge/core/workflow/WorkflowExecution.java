@@ -69,6 +69,10 @@ public final class WorkflowExecution {
         return Collections.unmodifiableMap(statuses);
     }
 
+    public synchronized void skipTasks(String taskId) {
+        getExecution(taskId).skip();
+    }
+
     private TaskExecution getExecution(String taskId) {
 
         TaskExecution execution = taskExecutions.get(taskId);

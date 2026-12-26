@@ -174,9 +174,9 @@ class WorkflowRunnerTest {
 
             assertThrows(CompletionException.class, () -> runner.run(execution, actions).join());
             assertEquals(TaskStatus.FAILED, execution.getTaskStatus("A"));
-            assertEquals(TaskStatus.PENDING, execution.getTaskStatus("B"));
-            assertEquals(TaskStatus.PENDING, execution.getTaskStatus("C"));
-            assertEquals(TaskStatus.PENDING, execution.getTaskStatus("D"));
+            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("B"));
+            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("C"));
+            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("D"));
 
         } finally {
             executor.shutdownNow();
@@ -201,5 +201,32 @@ class WorkflowRunnerTest {
     void shouldRejectNullExecutor() {
 
         assertThrows(NullPointerException.class, () -> new WorkflowRunner(null));
+    }
+
+
+    @Test
+    void shouldSkipJoinTaskWhenOneBranchFails() {
+
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        try {
+            WorkflowExecution execution = new WorkflowExecution(createWorkflow());
+
+            Map<String, TaskAction> actions = Map.of(
+                    "A", () -> {},
+                    "B", () -> {throw new RuntimeException("Cleaning failed");},
+                    "C", () -> {},
+                    "D", () -> {}
+            );
+
+            WorkflowRunner runner = new WorkflowRunner(executor);
+
+            assertThrows(CompletionException.class, () -> runner.run(execution, actions).join());
+            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
+            assertEquals(TaskStatus.FAILED, execution.getTaskStatus("B"));
+            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("C"));
+            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("D"));
+        } finally {
+            executor.shutdownNow();
+        }
     }
 }

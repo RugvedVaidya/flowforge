@@ -106,5 +106,11 @@ public final class TaskExecution {
     public synchronized String getFailureMessage() {
         return failureMessage;
     }
+
+    public synchronized void skip() {
+        requireStatus(TaskStatus.PENDING);
+        this.status = TaskStatus.SKIPPED;
+        this.finishedAt = Instant.now();
+    }
 }
  

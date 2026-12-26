@@ -219,4 +219,23 @@ class TaskExecutionTest {
         assertFalse(TaskStatus.READY.isTerminal());
         assertFalse(TaskStatus.RUNNING.isTerminal());
     }
+
+    @Test 
+    void shouldSkipPendingTask() {
+        TaskExecution execution = new TaskExecution(createTask());
+        execution.skip();
+
+        assertEquals(TaskStatus.SKIPPED, execution.getStatus());
+        assertNotNull(execution.getFinishedAt());
+        assertTrue(execution.getStatus().isTerminal());
+    }
+
+    @Test
+    void shouldRejectSkippingReadyTask() {
+        TaskExecution execution = new TaskExecution(createTask());
+        execution.markReady();
+
+        assertThrows(IllegalStateException.class, execution::skip);
+        assertEquals(TaskStatus.READY, execution.getStatus());
+    }
 }

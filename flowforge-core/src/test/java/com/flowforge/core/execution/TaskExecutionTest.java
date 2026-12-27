@@ -77,44 +77,33 @@ class TaskExecutionTest {
     @Test
     void shouldFailRunningTask() {
 
-        TaskExecution execution =
-                new TaskExecution(createTask());
+        TaskExecution execution = new TaskExecution(createTask());
 
         execution.markReady();
         execution.start();
         execution.fail("Payment gateway unavailable");
 
         assertEquals(TaskStatus.FAILED, execution.getStatus());
-        assertEquals(
-                "Payment gateway unavailable",
-                execution.getFailureMessage()
-        );
+        assertEquals("Payment gateway unavailable", execution.getFailureMessage());
         assertNotNull(execution.getFinishedAt());
     }
 
     @Test
     void shouldRejectEmptyFailureMessage() {
 
-        TaskExecution execution =
-                new TaskExecution(createTask());
+        TaskExecution execution = new TaskExecution(createTask());
 
         execution.markReady();
         execution.start();
 
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> execution.fail(" ")
-        );
-
+        assertThrows(IllegalArgumentException.class, () -> execution.fail(" "));
         assertEquals(TaskStatus.RUNNING, execution.getStatus());
     }
 
     @Test
     void shouldCancelPendingTask() {
 
-        TaskExecution execution =
-                new TaskExecution(createTask());
-
+        TaskExecution execution = new TaskExecution(createTask());
         execution.cancel();
 
         assertEquals(TaskStatus.CANCELLED, execution.getStatus());
@@ -124,9 +113,7 @@ class TaskExecutionTest {
     @Test
     void shouldCancelReadyTask() {
 
-        TaskExecution execution =
-                new TaskExecution(createTask());
-
+        TaskExecution execution = new TaskExecution(createTask());
         execution.markReady();
         execution.cancel();
 
@@ -136,61 +123,39 @@ class TaskExecutionTest {
     @Test
     void shouldRejectStartingPendingTask() {
 
-        TaskExecution execution =
-                new TaskExecution(createTask());
-
-        assertThrows(
-                IllegalStateException.class,
-                execution::start
-        );
-
+        TaskExecution execution = new TaskExecution(createTask());
+        assertThrows(IllegalStateException.class, execution::start);
         assertEquals(TaskStatus.PENDING, execution.getStatus());
     }
 
     @Test
     void shouldRejectCompletingTaskThatHasNotStarted() {
 
-        TaskExecution execution =
-                new TaskExecution(createTask());
-
-        assertThrows(
-                IllegalStateException.class,
-                execution::complete
-        );
+        TaskExecution execution = new TaskExecution(createTask());
+        assertThrows(IllegalStateException.class,execution::complete);
     }
 
     @Test
     void shouldRejectCancellingRunningTask() {
 
-        TaskExecution execution =
-                new TaskExecution(createTask());
-
+        TaskExecution execution = new TaskExecution(createTask());
         execution.markReady();
         execution.start();
 
-        assertThrows(
-                IllegalStateException.class,
-                execution::cancel
-        );
-
+        assertThrows(IllegalStateException.class, execution::cancel);
         assertEquals(TaskStatus.RUNNING, execution.getStatus());
     }
 
     @Test
     void shouldRejectCompletingTaskTwice() {
 
-        TaskExecution execution =
-                new TaskExecution(createTask());
+        TaskExecution execution = new TaskExecution(createTask());
 
         execution.markReady();
         execution.start();
         execution.complete();
 
-        assertThrows(
-                IllegalStateException.class,
-                execution::complete
-        );
-
+        assertThrows( IllegalStateException.class, execution::complete);
         assertEquals(TaskStatus.COMPLETED, execution.getStatus());
     }
 
@@ -229,7 +194,6 @@ class TaskExecutionTest {
 void shouldCreateTaskExecutionWithRetryPolicy() {
 
     TaskDefinition task = new TaskDefinition("task-1", "Extract data");
-
     RetryPolicy policy = new RetryPolicy(
             3,
             Duration.ofSeconds(2),
@@ -248,7 +212,6 @@ void shouldCreateTaskExecutionWithRetryPolicy() {
 void shouldCreateNewAttemptWhenTaskStarts() {
 
     TaskDefinition task = new TaskDefinition("task-1", "Extract data");
-
     TaskExecution execution = new TaskExecution(task);
 
     execution.markReady();
@@ -256,25 +219,19 @@ void shouldCreateNewAttemptWhenTaskStarts() {
 
     assertEquals(TaskStatus.RUNNING, execution.getStatus());
     assertEquals(1, execution.getAttemptCount());
-
-    assertEquals(
-            TaskAttemptStatus.RUNNING,
-            execution.getAttempts().get(0).getStatus()
-    );
+    assertEquals(TaskAttemptStatus.RUNNING, execution.getAttempts().get(0).getStatus());
 }
 
 @Test
 void shouldMoveTaskToRetryWaitingAfterRetryableFailure() {
 
     TaskDefinition task = new TaskDefinition("task-1", "Extract data");
-
     RetryPolicy policy = new RetryPolicy(
             3,
             Duration.ofSeconds(2),
             Duration.ofSeconds(10),
             2
     );
-
     TaskExecution execution = new TaskExecution(task, policy);
 
     execution.markReady();
@@ -290,115 +247,85 @@ void shouldMoveTaskToRetryWaitingAfterRetryableFailure() {
 void shouldReturnRetryDelay() {
 
     TaskDefinition task = new TaskDefinition("task-1", "Extract data");
-
     RetryPolicy policy = new RetryPolicy(
             3,
             Duration.ofSeconds(2),
             Duration.ofSeconds(10),
             2
     );
-
     TaskExecution execution = new TaskExecution(task, policy);
 
     execution.markReady();
     execution.start();
     execution.fail("Temporary failure");
 
-    assertEquals(
-            Duration.ofSeconds(2),
-            execution.getNextRetryDelay()
-    );
+    assertEquals(Duration.ofSeconds(2), execution.getNextRetryDelay());
 }
 
 @Test
 void shouldCreateNewAttemptAfterRetry() {
 
     TaskDefinition task = new TaskDefinition("task-1", "Extract data");
-
     RetryPolicy policy = new RetryPolicy(
             3,
             Duration.ofSeconds(2),
             Duration.ofSeconds(10),
             2
     );
-
     TaskExecution execution = new TaskExecution(task, policy);
 
     execution.markReady();
     execution.start();
     execution.fail("First attempt failed");
-
     execution.prepareForRetry();
     execution.start();
 
     assertEquals(TaskStatus.RUNNING, execution.getStatus());
     assertEquals(2, execution.getAttemptCount());
-
-    assertEquals(
-            1,
-            execution.getAttempts().get(0).getAttemptNumber()
-    );
-
-    assertEquals(
-            2,
-            execution.getAttempts().get(1).getAttemptNumber()
-    );
+    assertEquals(1, execution.getAttempts().get(0).getAttemptNumber());
+    assertEquals(2, execution.getAttempts().get(1).getAttemptNumber());
 }
 
 @Test
 void shouldPreserveFailedAttemptHistoryAfterSuccessfulRetry() {
 
     TaskDefinition task = new TaskDefinition("task-1", "Extract data");
-
     RetryPolicy policy = new RetryPolicy(
             3,
             Duration.ofSeconds(2),
             Duration.ofSeconds(10),
             2
     );
-
     TaskExecution execution = new TaskExecution(task, policy);
 
     execution.markReady();
     execution.start();
     execution.fail("First attempt failed");
-
     execution.prepareForRetry();
     execution.start();
     execution.complete();
 
     assertEquals(TaskStatus.COMPLETED, execution.getStatus());
     assertEquals(2, execution.getAttemptCount());
-
-    assertEquals(
-            TaskAttemptStatus.FAILED,
-            execution.getAttempts().get(0).getStatus()
-    );
-
-    assertEquals(
-            TaskAttemptStatus.SUCCEEDED,
-            execution.getAttempts().get(1).getStatus()
-    );
+    assertEquals(TaskAttemptStatus.FAILED, execution.getAttempts().get(0).getStatus());
+    assertEquals(TaskAttemptStatus.SUCCEEDED, execution.getAttempts().get(1).getStatus());
 }
 
 @Test
 void shouldMarkTaskFailedAfterMaximumAttempts() {
 
     TaskDefinition task = new TaskDefinition("task-1", "Extract data");
-
     RetryPolicy policy = new RetryPolicy(
             2,
             Duration.ofSeconds(2),
             Duration.ofSeconds(10),
             2
     );
-
     TaskExecution execution = new TaskExecution(task, policy);
 
     execution.markReady();
     execution.start();
     execution.fail("First failure");
-
     execution.prepareForRetry();
     execution.start();
     execution.fail("Second failure");
@@ -412,12 +339,8 @@ void shouldMarkTaskFailedAfterMaximumAttempts() {
 void shouldNotAllowRetryPreparationWhenTaskIsNotWaiting() {
 
     TaskDefinition task = new TaskDefinition("task-1", "Extract data");
-
     TaskExecution execution = new TaskExecution(task);
 
-    assertThrows(
-            IllegalStateException.class,
-            execution::prepareForRetry
-    );
+    assertThrows(IllegalStateException.class, execution::prepareForRetry);
 }
 }

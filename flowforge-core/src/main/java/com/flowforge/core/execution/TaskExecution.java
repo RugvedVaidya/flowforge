@@ -24,31 +24,19 @@ public final class TaskExecution {
 
     public TaskExecution(TaskDefinition taskDefinition) {
 
-        this(
-                taskDefinition,
-                new RetryPolicy(
-                        1,
-                        Duration.ZERO,
-                        Duration.ZERO,
-                        1
-                )
+        this(taskDefinition, new RetryPolicy(
+                1,
+                Duration.ZERO,
+                Duration.ZERO,
+                1
+            )
         );
     }
 
-    public TaskExecution(
-            TaskDefinition taskDefinition,
-            RetryPolicy retryPolicy) {
+    public TaskExecution(TaskDefinition taskDefinition, RetryPolicy retryPolicy) {
 
-        this.taskDefinition = Objects.requireNonNull(
-                taskDefinition,
-                "Task definition cannot be null"
-        );
-
-        this.retryPolicy = Objects.requireNonNull(
-                retryPolicy,
-                "Retry policy cannot be null"
-        );
-
+        this.taskDefinition = Objects.requireNonNull(taskDefinition, "Task definition cannot be null");
+        this.retryPolicy = Objects.requireNonNull(retryPolicy, "Retry policy cannot be null");
         this.id = UUID.randomUUID();
         this.createdAt = Instant.now();
         this.status = TaskStatus.PENDING;
@@ -58,18 +46,15 @@ public final class TaskExecution {
     public synchronized void markReady() {
 
         requireStatus(TaskStatus.PENDING);
-
         this.status = TaskStatus.READY;
     }
 
     public synchronized void start() {
 
         requireStatus(TaskStatus.READY);
-
         TaskAttempt attempt = new TaskAttempt(attempts.size() + 1);
 
         attempt.start();
-
         attempts.add(attempt);
 
         this.status = TaskStatus.RUNNING;
@@ -82,7 +67,6 @@ public final class TaskExecution {
     public synchronized void complete() {
 
         requireStatus(TaskStatus.RUNNING);
-
         getCurrentAttempt().complete();
 
         this.status = TaskStatus.COMPLETED;
@@ -95,23 +79,17 @@ public final class TaskExecution {
         requireStatus(TaskStatus.RUNNING);
 
         if (failureMessage == null || failureMessage.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Failure message cannot be null or empty"
-            );
+            throw new IllegalArgumentException("Failure message cannot be null or empty");
         }
 
         getCurrentAttempt().fail(failureMessage);
 
         this.failureMessage = failureMessage;
-
         int currentAttempt = attempts.size();
 
         if (retryPolicy.canRetry(currentAttempt)) {
-
             this.status = TaskStatus.RETRY_WAITING;
-
         } else {
-
             this.status = TaskStatus.FAILED;
             this.finishedAt = Instant.now();
         }
@@ -120,27 +98,19 @@ public final class TaskExecution {
     public synchronized void prepareForRetry() {
 
         requireStatus(TaskStatus.RETRY_WAITING);
-
         this.status = TaskStatus.READY;
     }
 
     public synchronized Duration getNextRetryDelay() {
 
         requireStatus(TaskStatus.RETRY_WAITING);
-
-        return retryPolicy.getDelayBeforeNextAttempt(
-                attempts.size()
-        );
+        return retryPolicy.getDelayBeforeNextAttempt(attempts.size());
     }
 
     public synchronized void cancel() {
 
-        if (status != TaskStatus.PENDING
-                && status != TaskStatus.READY) {
-
-            throw new IllegalStateException(
-                    "Only pending or ready tasks can be cancelled"
-            );
+        if (status != TaskStatus.PENDING && status != TaskStatus.READY) {
+            throw new IllegalStateException("Only pending or ready tasks can be cancelled");
         }
 
         this.status = TaskStatus.CANCELLED;
@@ -158,24 +128,15 @@ public final class TaskExecution {
     private TaskAttempt getCurrentAttempt() {
 
         if (attempts.isEmpty()) {
-            throw new IllegalStateException(
-                    "No task attempt exists"
-            );
+            throw new IllegalStateException("No task attempt exists");
         }
-
         return attempts.get(attempts.size() - 1);
     }
 
     private void requireStatus(TaskStatus expectedStatus) {
 
         if (this.status != expectedStatus) {
-
-            throw new IllegalStateException(
-                    "Invalid task state transition. Expected "
-                            + expectedStatus
-                            + " but found "
-                            + this.status
-            );
+            throw new IllegalStateException("Invalid task state transition. Expected " + expectedStatus + " but found " + this.status);
         }
     }
 
@@ -212,10 +173,7 @@ public final class TaskExecution {
     }
 
     public synchronized List<TaskAttempt> getAttempts() {
-
-        return Collections.unmodifiableList(
-                new ArrayList<>(attempts)
-        );
+        return Collections.unmodifiableList(new ArrayList<>(attempts));
     }
 
     public RetryPolicy getRetryPolicy() {

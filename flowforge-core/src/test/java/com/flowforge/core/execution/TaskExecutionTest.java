@@ -343,4 +343,82 @@ void shouldNotAllowRetryPreparationWhenTaskIsNotWaiting() {
 
     assertThrows(IllegalStateException.class, execution::prepareForRetry);
 }
+
+
+@Test
+void shouldAllowCancellingTaskWaitingForRetry() {
+    RetryPolicy policy = new RetryPolicy(
+            3,
+            Duration.ofSeconds(2),
+            Duration.ofSeconds(10),
+            2
+    );
+
+    TaskExecution execution = new TaskExecution(createTask(), policy);
+    execution.markReady();
+    execution.start();
+    execution.fail("Temporary failure");
+
+    execution.cancel();
+
+    assertEquals(TaskStatus.CANCELLED, execution.getStatus());
+    assertNotNull(execution.getFinishedAt());
+}
+
+@Test
+void shouldRequestCancellationOfRunningTask() {
+    TaskExecution execution = new TaskExecution(createTask());
+    execution.markReady();
+    execution.start();
+
+    execution.requestCancellation();
+
+    assertTrue(execution.isCancellationRequested());
+    assertEquals(TaskStatus.RUNNING, execution.getStatus());
+}
+
+@Test
+void shouldMarkRunningTaskCancelledAfterCancellationRequest() {
+    TaskExecution execution = new TaskExecution(createTask());
+    execution.markReady();
+    execution.start();
+
+    execution.requestCancellation();
+    execution.markCancelled();
+
+    assertEquals(TaskStatus.CANCELLED, execution.getStatus());
+    assertEquals(
+            TaskAttemptStatus.CANCELLED,
+            execution.getAttempts().get(0).getStatus()
+    );
+    assertNotNull(execution.getFinishedAt());
+}
+
+@Test
+void shouldRejectMarkingTaskCancelledWithoutRequest() {
+    TaskExecution execution = new TaskExecution(createTask());
+    execution.markReady();
+    execution.start();
+
+    assertThrows(IllegalStateException.class, execution::markCancelled);
+
+    assertEquals(TaskStatus.RUNNING, execution.getStatus());
+    assertEquals(
+            TaskAttemptStatus.RUNNING,
+            execution.getAttempts().get(0).getStatus()
+    );
+}
+
+@Test
+void shouldRejectRequestingCancellationOfNonRunningTask() {
+    TaskExecution execution = new TaskExecution(createTask());
+
+    assertThrows(
+            IllegalStateException.class,
+            execution::requestCancellation
+    );
+
+    assertFalse(execution.isCancellationRequested());
+}
+
 }

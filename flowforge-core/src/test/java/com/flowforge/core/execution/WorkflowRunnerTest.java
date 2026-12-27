@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Duration;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -317,6 +319,259 @@ class WorkflowRunnerTest {
             assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
             assertEquals(TaskStatus.FAILED, execution.getTaskStatus("B"));
             assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("C"));
+            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("D"));
+
+        } finally {
+            executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldRetryTaskOnceAndCompleteSuccessfully() {
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
+
+        try {
+            AtomicInteger attempts = new AtomicInteger();
+
+            Map<String, RetryPolicy> retryPolicies = Map.of(
+                    "A", new RetryPolicy(
+                            2,
+                            Duration.ofMillis(10),
+                            Duration.ofMillis(10),
+                            1
+                    )
+            );
+
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow(), retryPolicies);
+
+            Map<String, TaskAction> actions = Map.of(
+                    "A", () -> {
+                        if (attempts.incrementAndGet() == 1) {
+                            throw new RuntimeException("Temporary failure");
+                        }
+                    },
+                    "B", () -> {},
+                    "C", () -> {},
+                    "D", () -> {}
+            );
+
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
+
+            runner.run(execution, actions).join();
+
+            assertEquals(2, attempts.get());
+            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
+
+        } finally {
+            executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldRetryTaskTwiceAndCompleteOnThirdAttempt() {
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
+
+        try {
+            AtomicInteger attempts = new AtomicInteger();
+
+            Map<String, RetryPolicy> retryPolicies = Map.of(
+                    "A", new RetryPolicy(
+                            3,
+                            Duration.ofMillis(10),
+                            Duration.ofMillis(20),
+                            2
+                    )
+            );
+
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow(), retryPolicies);
+
+            Map<String, TaskAction> actions = Map.of(
+                    "A", () -> {
+                        int currentAttempt = attempts.incrementAndGet();
+
+                        if (currentAttempt <= 2) {
+                            throw new RuntimeException("Temporary failure");
+                        }
+                    },
+                    "B", () -> {},
+                    "C", () -> {},
+                    "D", () -> {}
+            );
+
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
+
+            runner.run(execution, actions).join();
+
+            assertEquals(3, attempts.get());
+            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
+
+        } finally {
+            executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldFailTaskAfterExhaustingAllRetries() {
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
+
+        try {
+            AtomicInteger attempts = new AtomicInteger();
+
+            Map<String, RetryPolicy> retryPolicies = Map.of(
+                    "A", new RetryPolicy(
+                            3,
+                            Duration.ofMillis(10),
+                            Duration.ofMillis(20),
+                            2
+                    )
+            );
+
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow(), retryPolicies);
+
+            Map<String, TaskAction> actions = Map.of(
+                    "A", () -> {
+                        attempts.incrementAndGet();
+                        throw new RuntimeException("Permanent failure");
+                    },
+                    "B", () -> {},
+                    "C", () -> {},
+                    "D", () -> {}
+            );
+
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
+
+            assertThrows(
+                    CompletionException.class,
+                    () -> runner.run(execution, actions).join()
+            );
+
+            assertEquals(3, attempts.get());
+            assertEquals(TaskStatus.FAILED, execution.getTaskStatus("A"));
+
+        } finally {
+            executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldExecuteDownstreamTasksAfterPredecessorRetrySucceeds() {
+
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
+
+        try {
+            AtomicInteger attempts = new AtomicInteger();
+            AtomicInteger downstreamExecutions = new AtomicInteger();
+
+            Map<String, RetryPolicy> retryPolicies = Map.of(
+                    "A", new RetryPolicy(
+                            2,
+                            Duration.ofMillis(10),
+                            Duration.ofMillis(10),
+                            1
+                    )
+            );
+
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow(), retryPolicies);
+
+            Map<String, TaskAction> actions = Map.of(
+                    "A", () -> {
+                        if (attempts.incrementAndGet() == 1) {
+                            throw new RuntimeException("Temporary failure");
+                        }
+                    },
+                    "B", downstreamExecutions::incrementAndGet,
+                    "C", () -> {},
+                    "D", () -> {}
+            );
+
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
+
+            runner.run(execution, actions).join();
+
+            assertEquals(2, attempts.get());
+            assertEquals(1, downstreamExecutions.get());
+
+            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
+            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("B"));
+            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("C"));
+            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("D"));
+
+        } finally {
+            executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    void shouldSkipDownstreamTasksWhenRetriesAreExhausted() {
+
+        ExecutorService executor = Executors.newFixedThreadPool(3);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
+
+        try {
+            AtomicInteger attempts = new AtomicInteger();
+            AtomicInteger downstreamExecutions = new AtomicInteger();
+
+            Map<String, RetryPolicy> retryPolicies = Map.of(
+                    "A", new RetryPolicy(
+                            2,
+                            Duration.ofMillis(10),
+                            Duration.ofMillis(10),
+                            1
+                    )
+            );
+
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow(), retryPolicies);
+
+            Map<String, TaskAction> actions = Map.of(
+                    "A", () -> {
+                        attempts.incrementAndGet();
+                        throw new RuntimeException("Permanent failure");
+                    },
+                    "B", downstreamExecutions::incrementAndGet,
+                    "C", downstreamExecutions::incrementAndGet,
+                    "D", downstreamExecutions::incrementAndGet
+            );
+
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
+
+            assertThrows(
+                    CompletionException.class,
+                    () -> runner.run(execution, actions).join()
+            );
+
+            assertEquals(2, attempts.get());
+            assertEquals(0, downstreamExecutions.get());
+
+            assertEquals(TaskStatus.FAILED, execution.getTaskStatus("A"));
+            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("B"));
+            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("C"));
             assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("D"));
 
         } finally {

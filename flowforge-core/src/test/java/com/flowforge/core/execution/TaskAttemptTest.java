@@ -107,4 +107,44 @@ class TaskAttemptTest {
 
         assertNotEquals(first.getId(), second.getId());
     }
+
+
+    @Test
+    void shouldCancelRunningAttempt() {
+
+        TaskAttempt attempt = new TaskAttempt(1);
+
+        attempt.start();
+        attempt.cancel();
+
+        assertEquals(
+                TaskAttemptStatus.CANCELLED,
+                attempt.getStatus()
+        );
+
+        assertNotNull(attempt.getFinishedAt());
+    }
+
+    @Test
+    void shouldTreatCancelledAttemptAsTerminal() {
+
+        TaskAttempt attempt = new TaskAttempt(1);
+
+        attempt.start();
+        attempt.cancel();
+
+        assertTrue(attempt.getStatus().isTerminal());
+    }
+
+    @Test
+    void shouldRejectCancellingNonRunningAttempt() {
+
+        TaskAttempt attempt = new TaskAttempt(1);
+
+        assertThrows(
+                IllegalStateException.class,
+                attempt::cancel
+        );
+    }
+
 }

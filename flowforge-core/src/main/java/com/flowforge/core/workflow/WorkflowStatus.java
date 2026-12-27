@@ -4,6 +4,7 @@ public enum WorkflowStatus {
     
     CREATED,
     RUNNING,
+    CANCELLING,
     COMPLETED,
     FAILED,
     CANCELLED;

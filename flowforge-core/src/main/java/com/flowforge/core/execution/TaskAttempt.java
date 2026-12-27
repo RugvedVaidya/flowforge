@@ -1,3 +1,4 @@
+
 package com.flowforge.core.execution;
 
 import java.time.Instant;
@@ -8,6 +9,7 @@ public final class TaskAttempt {
     private final UUID id;
     private final int attemptNumber;
     private final Instant createdAt;
+
     private TaskAttemptStatus status;
     private Instant startedAt;
     private Instant finishedAt;
@@ -15,7 +17,10 @@ public final class TaskAttempt {
 
     public TaskAttempt(int attemptNumber) {
 
-        if (attemptNumber < 1) {throw new IllegalArgumentException("Attempt number must be at least 1");
+        if (attemptNumber < 1) {
+            throw new IllegalArgumentException(
+                    "Attempt number must be at least 1"
+            );
         }
 
         this.id = UUID.randomUUID();
@@ -45,7 +50,9 @@ public final class TaskAttempt {
         requireStatus(TaskAttemptStatus.RUNNING);
 
         if (failureMessage == null || failureMessage.isBlank()) {
-            throw new IllegalArgumentException("Failure message cannot be null or empty");
+            throw new IllegalArgumentException(
+                    "Failure message cannot be null or empty"
+            );
         }
 
         this.status = TaskAttemptStatus.FAILED;
@@ -53,10 +60,26 @@ public final class TaskAttempt {
         this.finishedAt = Instant.now();
     }
 
+    /**
+     * Marks a running attempt as cancelled.
+     */
+    public synchronized void cancel() {
+
+        requireStatus(TaskAttemptStatus.RUNNING);
+
+        this.status = TaskAttemptStatus.CANCELLED;
+        this.finishedAt = Instant.now();
+    }
+
     private void requireStatus(TaskAttemptStatus expectedStatus) {
 
         if (this.status != expectedStatus) {
-            throw new IllegalStateException("Invalid attempt state transition. Expected " + expectedStatus + " but found " + this.status);
+            throw new IllegalStateException(
+                    "Invalid attempt state transition. Expected "
+                            + expectedStatus
+                            + " but found "
+                            + this.status
+            );
         }
     }
 

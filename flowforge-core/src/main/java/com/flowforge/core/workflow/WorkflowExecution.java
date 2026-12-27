@@ -4,7 +4,6 @@ package com.flowforge.core.workflow;
 import com.flowforge.core.execution.RetryPolicy;
 import com.flowforge.core.execution.TaskExecution;
 import com.flowforge.core.execution.TaskStatus;
-
 import com.flowforge.core.task.TaskDefinition;
 
 import java.time.Duration;
@@ -22,6 +21,8 @@ public final class WorkflowExecution {
     private final Instant createdAt;
 
     private final Map<String, TaskExecution> taskExecutions;
+
+    private WorkflowStatus status = WorkflowStatus.CREATED;
 
     public WorkflowExecution(WorkflowDefinition workflowDefinition) {
         this(workflowDefinition, Map.of());
@@ -65,16 +66,9 @@ public final class WorkflowExecution {
 
             RetryPolicy retryPolicy = retryPolicies.get(taskId);
 
-            TaskExecution execution;
-
-            if (retryPolicy == null) {
-                execution = new TaskExecution(taskDefinition);
-            } else {
-                execution = new TaskExecution(
-                        taskDefinition,
-                        retryPolicy
-                );
-            }
+            TaskExecution execution = retryPolicy == null
+                    ? new TaskExecution(taskDefinition)
+                    : new TaskExecution(taskDefinition, retryPolicy);
 
             taskExecutions.put(taskId, execution);
         }
@@ -88,6 +82,7 @@ public final class WorkflowExecution {
 
     public synchronized void startTask(String taskId) {
         getExecution(taskId).start();
+        updateWorkflowStatus();
     }
 
     public synchronized void completeTask(String taskId) {
@@ -101,6 +96,8 @@ public final class WorkflowExecution {
                 taskExecutions.get(successorId).markReady();
             }
         }
+
+        updateWorkflowStatus();
     }
 
     public synchronized void failTask(
@@ -108,14 +105,17 @@ public final class WorkflowExecution {
             String failureMessage) {
 
         getExecution(taskId).fail(failureMessage);
+        updateWorkflowStatus();
     }
 
     public synchronized void cancelTask(String taskId) {
         getExecution(taskId).cancel();
+        updateWorkflowStatus();
     }
 
     public synchronized void skipTasks(String taskId) {
         getExecution(taskId).skip();
+        updateWorkflowStatus();
     }
 
     public synchronized TaskStatus getTaskStatus(String taskId) {
@@ -144,6 +144,11 @@ public final class WorkflowExecution {
 
     public synchronized void prepareTaskRetry(String taskId) {
         getExecution(taskId).prepareForRetry();
+        updateWorkflowStatus();
+    }
+
+    public synchronized WorkflowStatus getStatus() {
+        return status;
     }
 
     public UUID getId() {
@@ -156,6 +161,63 @@ public final class WorkflowExecution {
 
     public WorkflowDefinition getWorkflowDefinition() {
         return workflowDefinition;
+    }
+
+    private void updateWorkflowStatus() {
+
+        // Terminal workflow states cannot be changed.
+        if (status.isTerminal()) {
+            return;
+        }
+
+        boolean allCompleted = true;
+        boolean allTerminal = true;
+        boolean hasFailedTask = false;
+        boolean hasCancelledTask = false;
+        boolean hasSkippedTask = false;
+        boolean hasStartedTask = false;
+
+        for (TaskExecution execution : taskExecutions.values()) {
+
+            TaskStatus taskStatus = execution.getStatus();
+
+            if (taskStatus != TaskStatus.COMPLETED) {
+                allCompleted = false;
+            }
+
+            if (!taskStatus.isTerminal()) {
+                allTerminal = false;
+            }
+
+            if (taskStatus == TaskStatus.FAILED) {
+                hasFailedTask = true;
+            }
+
+            if (taskStatus == TaskStatus.CANCELLED) {
+                hasCancelledTask = true;
+            }
+
+            if (taskStatus == TaskStatus.SKIPPED) {
+                hasSkippedTask = true;
+            }
+
+            if (taskStatus != TaskStatus.PENDING
+                    && taskStatus != TaskStatus.READY) {
+                hasStartedTask = true;
+            }
+        }
+
+        if (hasFailedTask) {
+            status = WorkflowStatus.FAILED;
+        } else if (hasCancelledTask) {
+            status = WorkflowStatus.CANCELLED;
+        } else if (allCompleted) {
+            status = WorkflowStatus.COMPLETED;
+        } else if (allTerminal && hasSkippedTask) {
+            status = WorkflowStatus.FAILED;
+        } else if (hasStartedTask) {
+            status = WorkflowStatus.RUNNING;
+        }
     }
 
     private TaskExecution getExecution(String taskId) {

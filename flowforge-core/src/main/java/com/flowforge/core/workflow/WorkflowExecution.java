@@ -4,6 +4,7 @@ import com.flowforge.core.execution.TaskExecution;
 import com.flowforge.core.execution.TaskStatus;
 import java.time.Instant;
 import java.util.*;
+import java.time.*;
 
 public final class WorkflowExecution {
     
@@ -106,5 +107,13 @@ public final class WorkflowExecution {
 
     public WorkflowDefinition getWorkflowDefinition() {
         return workflowDefinition;
+    }
+
+    public synchronized Duration getTaskRetryDelay(String taskId) {
+        return getExecution(taskId).getNextRetryDelay();
+    }
+
+    public synchronized void prepareTaskRetry(String taskId) {
+        getExecution(taskId).prepareForRetry();
     }
 }

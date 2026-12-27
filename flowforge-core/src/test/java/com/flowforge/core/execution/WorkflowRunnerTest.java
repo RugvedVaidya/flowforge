@@ -1,13 +1,9 @@
 
 package com.flowforge.core.execution;
 
-import com.flowforge.core.dag.DAG;
-import com.flowforge.core.dag.DAGNode;
-import com.flowforge.core.task.TaskDefinition;
-import com.flowforge.core.workflow.WorkflowDefinition;
-import com.flowforge.core.workflow.WorkflowExecution;
-
-import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,9 +15,16 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
-import static org.junit.jupiter.api.Assertions.*;
+import org.junit.jupiter.api.Test;
+
+import com.flowforge.core.dag.DAG;
+import com.flowforge.core.dag.DAGNode;
+import com.flowforge.core.task.TaskDefinition;
+import com.flowforge.core.workflow.WorkflowDefinition;
+import com.flowforge.core.workflow.WorkflowExecution;
 
 class WorkflowRunnerTest {
 
@@ -33,8 +36,9 @@ class WorkflowRunnerTest {
         String[] taskIds = {"A", "B", "C", "D"};
 
         for (String taskId : taskIds) {
+            TaskDefinition task =
+                    new TaskDefinition(taskId, "Task " + taskId);
 
-            TaskDefinition task = new TaskDefinition(taskId, "Task " + taskId);
             tasks.put(taskId, task);
             dag.addNode(new DAGNode(taskId));
         }
@@ -63,22 +67,41 @@ class WorkflowRunnerTest {
         );
     }
 
+    private WorkflowRunner createRunner(
+            ExecutorService executor,
+            ScheduledExecutorService scheduledExecutor) {
+
+        return new WorkflowRunner(
+                executor,
+                new RetryScheduler(scheduledExecutor)
+        );
+    }
+
     @Test
     void shouldExecuteCompleteWorkflow() {
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
 
         try {
-            WorkflowExecution execution = new WorkflowExecution(createWorkflow());
-            WorkflowRunner runner = new WorkflowRunner(executor);
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow());
+
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
 
             runner.run(execution, createActions()).join();
 
-            for (TaskStatus status : execution.getTaskStatuses().values()) {
+            for (TaskStatus status :
+                    execution.getTaskStatuses().values()) {
+
                 assertEquals(TaskStatus.COMPLETED, status);
             }
+
         } finally {
             executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
         }
     }
 
@@ -86,10 +109,16 @@ class WorkflowRunnerTest {
     void shouldRespectTaskDependencies() {
 
         ExecutorService executor = Executors.newFixedThreadPool(3);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
 
         try {
-            WorkflowExecution execution = new WorkflowExecution(createWorkflow());
-            List<String> order = Collections.synchronizedList(new ArrayList<>());
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow());
+
+            List<String> order =
+                    Collections.synchronizedList(new ArrayList<>());
+
             Map<String, TaskAction> actions = Map.of(
                     "A", () -> order.add("A"),
                     "B", () -> order.add("B"),
@@ -97,7 +126,8 @@ class WorkflowRunnerTest {
                     "D", () -> order.add("D")
             );
 
-            WorkflowRunner runner = new WorkflowRunner(executor);
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
 
             runner.run(execution, actions).join();
 
@@ -108,6 +138,7 @@ class WorkflowRunnerTest {
 
         } finally {
             executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
         }
     }
 
@@ -115,12 +146,16 @@ class WorkflowRunnerTest {
     void shouldExecuteIndependentTasksConcurrently() throws Exception {
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
 
         CountDownLatch branchesStarted = new CountDownLatch(2);
         CountDownLatch releaseBranches = new CountDownLatch(1);
 
         try {
-            WorkflowExecution execution = new WorkflowExecution(createWorkflow());
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow());
+
             TaskAction blockingBranch = () -> {
                 branchesStarted.countDown();
 
@@ -138,19 +173,29 @@ class WorkflowRunnerTest {
                     "D", () -> {}
             );
 
-            WorkflowRunner runner = new WorkflowRunner(executor);
-            CompletableFuture<Void> future = runner.run(execution, actions);
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
 
-            assertTrue(branchesStarted.await(5, TimeUnit.SECONDS), "Both independent tasks should start concurrently");
+            CompletableFuture<Void> future =
+                    runner.run(execution, actions);
+
+            assertTrue(
+                    branchesStarted.await(5, TimeUnit.SECONDS),
+                    "Both independent tasks should start concurrently"
+            );
 
             releaseBranches.countDown();
             future.join();
 
-            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("D"));
+            assertEquals(
+                    TaskStatus.COMPLETED,
+                    execution.getTaskStatus("D")
+            );
 
         } finally {
             releaseBranches.countDown();
             executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
         }
     }
 
@@ -158,9 +203,13 @@ class WorkflowRunnerTest {
     void shouldMarkFailedTaskAndPropagateFailure() {
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
 
         try {
-            WorkflowExecution execution = new WorkflowExecution(createWorkflow());
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow());
+
             Map<String, TaskAction> actions = Map.of(
                     "A", () -> {
                         throw new RuntimeException("Extraction failed");
@@ -170,9 +219,14 @@ class WorkflowRunnerTest {
                     "D", () -> {}
             );
 
-            WorkflowRunner runner = new WorkflowRunner(executor);
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
 
-            assertThrows(CompletionException.class, () -> runner.run(execution, actions).join());
+            assertThrows(
+                    CompletionException.class,
+                    () -> runner.run(execution, actions).join()
+            );
+
             assertEquals(TaskStatus.FAILED, execution.getTaskStatus("A"));
             assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("B"));
             assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("C"));
@@ -180,6 +234,7 @@ class WorkflowRunnerTest {
 
         } finally {
             executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
         }
     }
 
@@ -187,46 +242,86 @@ class WorkflowRunnerTest {
     void shouldRejectMissingTaskActions() {
 
         ExecutorService executor = Executors.newFixedThreadPool(2);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
 
         try {
-            WorkflowExecution execution = new WorkflowExecution(createWorkflow());
-            WorkflowRunner runner = new WorkflowRunner(executor);
-            assertThrows(IllegalArgumentException.class, () -> runner.run(execution,Map.of("A", () -> {})));
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow());
+
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
+
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> runner.run(
+                            execution,
+                            Map.of("A", () -> {})
+                    )
+            );
+
         } finally {
             executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
         }
     }
 
     @Test
     void shouldRejectNullExecutor() {
 
-        assertThrows(NullPointerException.class, () -> new WorkflowRunner(null));
-    }
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
 
+        try {
+            RetryScheduler retryScheduler =
+                    new RetryScheduler(scheduledExecutor);
+
+            assertThrows(
+                    NullPointerException.class,
+                    () -> new WorkflowRunner(null, retryScheduler)
+            );
+
+        } finally {
+            scheduledExecutor.shutdownNow();
+        }
+    }
 
     @Test
     void shouldSkipJoinTaskWhenOneBranchFails() {
 
         ExecutorService executor = Executors.newFixedThreadPool(3);
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
+
         try {
-            WorkflowExecution execution = new WorkflowExecution(createWorkflow());
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow());
 
             Map<String, TaskAction> actions = Map.of(
                     "A", () -> {},
-                    "B", () -> {throw new RuntimeException("Cleaning failed");},
+                    "B", () -> {
+                        throw new RuntimeException("Cleaning failed");
+                    },
                     "C", () -> {},
                     "D", () -> {}
             );
 
-            WorkflowRunner runner = new WorkflowRunner(executor);
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
 
-            assertThrows(CompletionException.class, () -> runner.run(execution, actions).join());
+            assertThrows(
+                    CompletionException.class,
+                    () -> runner.run(execution, actions).join()
+            );
+
             assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
             assertEquals(TaskStatus.FAILED, execution.getTaskStatus("B"));
             assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("C"));
             assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("D"));
+
         } finally {
             executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
         }
     }
 }

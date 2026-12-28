@@ -281,4 +281,81 @@ class WorkflowExecutionTest {
                 execution.getStatus()
         );
     }
+
+
+    @Test
+    void shouldCancelEntireWorkflowWhenNoTasksAreRunning() {
+
+        WorkflowExecution execution = createExecution();
+
+        execution.cancelWorkflow();
+
+        assertEquals(WorkflowStatus.CANCELLED, execution.getStatus());
+
+        for (TaskStatus taskStatus : execution.getTaskStatuses().values()) {
+            assertEquals(TaskStatus.CANCELLED, taskStatus);
+        }
+    }
+
+    @Test
+    void shouldEnterCancellingStateWhenRunningTaskReceivesCancellationRequest() {
+
+        WorkflowExecution execution = createExecution();
+
+        execution.startTask("A");
+
+        execution.cancelWorkflow();
+
+        assertEquals(WorkflowStatus.CANCELLING, execution.getStatus());
+
+        assertEquals(
+                TaskStatus.RUNNING,
+                execution.getTaskStatus("A")
+        );
+
+        assertTrue(execution.isTaskCancellationRequested("A"));
+
+        assertEquals(TaskStatus.CANCELLED, execution.getTaskStatus("B"));
+        assertEquals(TaskStatus.CANCELLED, execution.getTaskStatus("C"));
+        assertEquals(TaskStatus.CANCELLED, execution.getTaskStatus("D"));
+    }
+
+    @Test
+    void shouldMarkWorkflowCancelledAfterRunningTasksStop() {
+
+        WorkflowExecution execution = createExecution();
+
+        execution.startTask("A");
+        execution.cancelWorkflow();
+
+        assertEquals(WorkflowStatus.CANCELLING, execution.getStatus());
+
+        execution.markTaskCancelled("A");
+
+        assertEquals(
+                TaskStatus.CANCELLED,
+                execution.getTaskStatus("A")
+        );
+
+        assertEquals(
+                WorkflowStatus.CANCELLED,
+                execution.getStatus()
+        );
+    }
+
+    @Test
+    void shouldNotAllowTasksToStartAfterWorkflowCancellation() {
+
+        WorkflowExecution execution = createExecution();
+
+        execution.cancelWorkflow();
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> execution.startTask("A")
+        );
+
+        assertEquals(WorkflowStatus.CANCELLED, execution.getStatus());
+    }
+
 }

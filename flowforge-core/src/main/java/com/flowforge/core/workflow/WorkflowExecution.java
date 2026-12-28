@@ -19,10 +19,11 @@ public final class WorkflowExecution {
     private final UUID id;
     private final WorkflowDefinition workflowDefinition;
     private final Instant createdAt;
-
+    private boolean managedExecution;
     private final Map<String, TaskExecution> taskExecutions;
 
     private WorkflowStatus status = WorkflowStatus.CREATED;
+    private boolean workflowCancellationRequested;
 
     public WorkflowExecution(WorkflowDefinition workflowDefinition) {
         this(workflowDefinition, Map.of());
@@ -58,6 +59,7 @@ public final class WorkflowExecution {
         this.id = UUID.randomUUID();
         this.createdAt = Instant.now();
         this.taskExecutions = new LinkedHashMap<>();
+        this.workflowCancellationRequested = false;
 
         for (String taskId : workflowDefinition.getTaskIds()) {
 
@@ -81,6 +83,7 @@ public final class WorkflowExecution {
     }
 
     public synchronized void startTask(String taskId) {
+        ensureWorkflowAcceptsExecution();
         getExecution(taskId).start();
         updateWorkflowStatus();
     }
@@ -110,6 +113,70 @@ public final class WorkflowExecution {
 
     public synchronized void cancelTask(String taskId) {
         getExecution(taskId).cancel();
+        updateWorkflowStatus();
+    }
+
+    /**
+     * Requests cancellation of the entire workflow.
+     *
+     * Tasks that are not running are cancelled immediately.
+     * Running tasks receive a cancellation request and must stop
+     * before the workflow can become CANCELLED.
+     */
+    public synchronized void cancelWorkflow() {
+
+        if (status.isTerminal()) {
+            return;
+        }
+
+        workflowCancellationRequested = true;
+
+        for (TaskExecution execution : taskExecutions.values()) {
+
+            TaskStatus taskStatus = execution.getStatus();
+
+            switch (taskStatus) {
+
+                case PENDING, READY, RETRY_WAITING ->
+                        execution.cancel();
+
+                case RUNNING -> {
+                    if (!execution.isCancellationRequested()) {
+                        execution.requestCancellation();
+                    }
+                }
+
+                case COMPLETED, FAILED, CANCELLED, SKIPPED -> {
+                    // Already terminal. Preserve the existing result.
+                }
+            }
+        }
+
+        updateWorkflowStatus();
+    }
+
+    /**
+     * Indicates whether cancellation has been requested for a task.
+     */
+    public synchronized boolean isTaskCancellationRequested(
+            String taskId) {
+
+        return getExecution(taskId).isCancellationRequested();
+    }
+
+    /**
+     * Records that a running task has actually stopped after
+     * receiving its cancellation request.
+     */
+    public synchronized void markTaskCancelled(String taskId) {
+
+        if (!workflowCancellationRequested) {
+            throw new IllegalStateException(
+                    "Workflow cancellation has not been requested"
+            );
+        }
+
+        getExecution(taskId).markCancelled();
         updateWorkflowStatus();
     }
 
@@ -143,6 +210,9 @@ public final class WorkflowExecution {
     }
 
     public synchronized void prepareTaskRetry(String taskId) {
+
+        ensureWorkflowAcceptsExecution();
+
         getExecution(taskId).prepareForRetry();
         updateWorkflowStatus();
     }
@@ -163,9 +233,20 @@ public final class WorkflowExecution {
         return workflowDefinition;
     }
 
+    private void ensureWorkflowAcceptsExecution() {
+
+        if (workflowCancellationRequested
+                || status.isTerminal()
+                || status == WorkflowStatus.CANCELLING) {
+
+            throw new IllegalStateException(
+                    "Workflow is not accepting new task executions"
+            );
+        }
+    }
+
     private void updateWorkflowStatus() {
 
-        // Terminal workflow states cannot be changed.
         if (status.isTerminal()) {
             return;
         }
@@ -207,17 +288,42 @@ public final class WorkflowExecution {
             }
         }
 
-        if (hasFailedTask) {
-            status = WorkflowStatus.FAILED;
-        } else if (hasCancelledTask) {
-            status = WorkflowStatus.CANCELLED;
-        } else if (allCompleted) {
-            status = WorkflowStatus.COMPLETED;
-        } else if (allTerminal && hasSkippedTask) {
-            status = WorkflowStatus.FAILED;
-        } else if (hasStartedTask) {
-            status = WorkflowStatus.RUNNING;
+        // Workflow-wide cancellation takes priority.
+        if (workflowCancellationRequested) {
+
+            if (allTerminal) {
+                status = WorkflowStatus.CANCELLED;
+            } else {
+                status = WorkflowStatus.CANCELLING;
+            }
+
+            return;
         }
+
+        if (hasFailedTask) {
+
+    if (!managedExecution || allTerminal) {
+        status = WorkflowStatus.FAILED;
+    } else {
+        status = WorkflowStatus.RUNNING;
+    }
+
+} else if (hasCancelledTask) {
+
+    status = WorkflowStatus.CANCELLED;
+
+} else if (allCompleted) {
+
+    status = WorkflowStatus.COMPLETED;
+
+} else if (allTerminal && hasSkippedTask) {
+
+    status = WorkflowStatus.FAILED;
+
+} else if (hasStartedTask) {
+
+    status = WorkflowStatus.RUNNING;
+}
     }
 
     private TaskExecution getExecution(String taskId) {
@@ -250,5 +356,23 @@ public final class WorkflowExecution {
         }
 
         return true;
+    }
+
+    /**
+ * Marks this workflow as being managed by WorkflowRunner.
+ *
+ * In managed execution, a task failure does not immediately
+ * terminate the workflow. Independent branches are allowed
+ * to finish before the workflow is marked FAILED.
+ */
+    public synchronized void beginExecution() {
+
+        if (status != WorkflowStatus.CREATED || managedExecution) {
+            throw new IllegalStateException(
+                    "Workflow execution has already started"
+            );
+        }
+
+        managedExecution = true;
     }
 }

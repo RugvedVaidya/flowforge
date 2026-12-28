@@ -1,3 +1,4 @@
+
 package com.flowforge.core.execution;
 
 import com.flowforge.core.workflow.WorkflowDefinition;
@@ -10,15 +11,23 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.function.Function;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 
 public final class WorkflowRunner {
 
     private final ExecutorService executorService;
     private final RetryScheduler retryScheduler;
+
+    /*
+     * Tracks active worker threads separately for each workflow execution.
+     */
+    private final ConcurrentMap<
+            WorkflowExecution,
+            ConcurrentMap<String, Thread>
+    > activeWorkers = new ConcurrentHashMap<>();
 
     public WorkflowRunner(
             ExecutorService executorService,
@@ -52,7 +61,15 @@ public final class WorkflowRunner {
         WorkflowDefinition definition =
                 workflowExecution.getWorkflowDefinition();
 
+        // Validate before changing the workflow lifecycle.
         validateActions(definition, actions);
+
+        workflowExecution.beginExecution();
+
+        ConcurrentMap<String, Thread> workers =
+                new ConcurrentHashMap<>();
+
+        activeWorkers.put(workflowExecution, workers);
 
         Map<String, CompletableFuture<Void>> futures =
                 new HashMap<>();
@@ -64,14 +81,45 @@ public final class WorkflowRunner {
                     definition,
                     workflowExecution,
                     actions,
-                    futures
+                    futures,
+                    workers
             );
         }
 
         CompletableFuture<?>[] allFutures =
-                futures.values().toArray(new CompletableFuture<?>[0]);
+                futures.values().toArray(
+                        new CompletableFuture<?>[0]
+                );
 
-        return CompletableFuture.allOf(allFutures);
+        return CompletableFuture.allOf(allFutures)
+                .whenComplete((result, throwable) ->
+                        activeWorkers.remove(workflowExecution)
+                );
+    }
+
+    /**
+     * Requests workflow cancellation and interrupts active workers.
+     */
+    public void cancel(WorkflowExecution workflowExecution) {
+
+        Objects.requireNonNull(
+                workflowExecution,
+                "Workflow execution cannot be null"
+        );
+
+        // Updates workflow and task cancellation state.
+        workflowExecution.cancelWorkflow();
+
+        ConcurrentMap<String, Thread> workers =
+                activeWorkers.get(workflowExecution);
+
+        if (workers == null) {
+            return;
+        }
+
+        for (Thread worker : workers.values()) {
+            worker.interrupt();
+        }
     }
 
     private CompletableFuture<Void> scheduleTask(
@@ -79,7 +127,8 @@ public final class WorkflowRunner {
             WorkflowDefinition definition,
             WorkflowExecution execution,
             Map<String, TaskAction> actions,
-            Map<String, CompletableFuture<Void>> futures) {
+            Map<String, CompletableFuture<Void>> futures,
+            ConcurrentMap<String, Thread> workers) {
 
         if (futures.containsKey(taskId)) {
             return futures.get(taskId);
@@ -96,7 +145,8 @@ public final class WorkflowRunner {
                                         definition,
                                         execution,
                                         actions,
-                                        futures
+                                        futures,
+                                        workers
                                 )
                         )
                         .toArray(CompletableFuture<?>[]::new);
@@ -107,7 +157,8 @@ public final class WorkflowRunner {
                                 executeWithRetry(
                                         taskId,
                                         execution,
-                                        actions.get(taskId)
+                                        actions.get(taskId),
+                                        workers
                                 )
                         )
                         .whenComplete((result, throwable) -> {
@@ -133,33 +184,65 @@ public final class WorkflowRunner {
     private CompletableFuture<Void> executeWithRetry(
             String taskId,
             WorkflowExecution execution,
-            TaskAction action) {
+            TaskAction action,
+            ConcurrentMap<String, Thread> workers) {
 
         CompletableFuture<Void> executionFuture =
                 CompletableFuture.runAsync(() -> {
 
                     execution.startTask(taskId);
 
+                    Thread currentWorker =
+                            Thread.currentThread();
+
+                    workers.put(taskId, currentWorker);
+
                     try {
+                        /*
+                         * Cancellation may have been requested
+                         * immediately after the task started.
+                         */
+                        if (execution.isTaskCancellationRequested(taskId)) {
+                            currentWorker.interrupt();
+                        }
+
                         action.execute();
 
-                        execution.completeTask(taskId);
+                        if (execution.isTaskCancellationRequested(taskId)) {
+                            execution.markTaskCancelled(taskId);
+                        } else {
+                            execution.completeTask(taskId);
+                        }
 
                     } catch (Exception exception) {
 
-                        if (exception instanceof InterruptedException) {
-                            Thread.currentThread().interrupt();
+                        boolean interrupted =
+                                exception instanceof InterruptedException;
+
+                        if (execution.isTaskCancellationRequested(taskId)) {
+
+                            execution.markTaskCancelled(taskId);
+
+                        } else {
+
+                            String message = exception.getMessage();
+
+                            if (message == null || message.isBlank()) {
+                                message = exception.getClass()
+                                        .getSimpleName();
+                            }
+
+                            execution.failTask(taskId, message);
+
+                            throw new CompletionException(exception);
                         }
 
-                        String message = exception.getMessage();
-
-                        if (message == null || message.isBlank()) {
-                            message = exception.getClass().getSimpleName();
+                        if (interrupted) {
+                            currentWorker.interrupt();
                         }
 
-                        execution.failTask(taskId, message);
-
-                        throw new CompletionException(exception);
+                    } finally {
+                        workers.remove(taskId, currentWorker);
                     }
 
                 }, executorService);
@@ -189,7 +272,8 @@ public final class WorkflowRunner {
                         executeWithRetry(
                                 taskId,
                                 execution,
-                                action
+                                action,
+                                workers
                         ).whenComplete((retryResult, retryError) -> {
 
                             if (retryError == null) {
@@ -202,7 +286,9 @@ public final class WorkflowRunner {
                         });
 
                     } catch (Exception retryException) {
-                        retryFuture.completeExceptionally(retryException);
+                        retryFuture.completeExceptionally(
+                                retryException
+                        );
                     }
 
                 }, delay);

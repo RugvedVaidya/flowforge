@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -27,6 +28,7 @@ import com.flowforge.core.dag.DAGNode;
 import com.flowforge.core.task.TaskDefinition;
 import com.flowforge.core.workflow.WorkflowDefinition;
 import com.flowforge.core.workflow.WorkflowExecution;
+import com.flowforge.core.workflow.WorkflowStatus;
 
 class WorkflowRunnerTest {
 
@@ -579,4 +581,79 @@ class WorkflowRunnerTest {
             scheduledExecutor.shutdownNow();
         }
     }
+
+@Test
+void shouldCancelRunningTaskWhenWorkflowIsCancelled()
+        throws Exception {
+
+    ExecutorService executor =
+            Executors.newFixedThreadPool(2);
+
+    ScheduledExecutorService scheduledExecutor =
+            Executors.newSingleThreadScheduledExecutor();
+
+    CountDownLatch taskStarted = new CountDownLatch(1);
+    CountDownLatch taskInterrupted = new CountDownLatch(1);
+
+    try {
+        WorkflowExecution execution =
+                new WorkflowExecution(createWorkflow());
+
+        WorkflowRunner runner =
+                createRunner(executor, scheduledExecutor);
+
+        TaskAction blockingAction = () -> {
+            taskStarted.countDown();
+
+            try {
+                Thread.sleep(10_000);
+            } catch (InterruptedException exception) {
+                taskInterrupted.countDown();
+                throw exception;
+            }
+        };
+
+        Map<String, TaskAction> actions = Map.of(
+                "A", blockingAction,
+                "B", () -> {},
+                "C", () -> {},
+                "D", () -> {}
+        );
+
+        CompletableFuture<Void> future =
+                runner.run(execution, actions);
+
+        assertTrue(
+                taskStarted.await(2, TimeUnit.SECONDS),
+                "Task A should start"
+        );
+
+        runner.cancel(execution);
+
+        assertTrue(
+                taskInterrupted.await(2, TimeUnit.SECONDS),
+                "Running task should receive interruption"
+        );
+
+        assertThrows(
+                ExecutionException.class,
+                () -> future.get(2, TimeUnit.SECONDS)
+        );
+
+        assertEquals(
+                TaskStatus.CANCELLED,
+                execution.getTaskStatus("A")
+        );
+
+        assertEquals(
+                WorkflowStatus.CANCELLED,
+                execution.getStatus()
+        );
+
+    } finally {
+        executor.shutdownNow();
+        scheduledExecutor.shutdownNow();
+    }
+}
+
 }

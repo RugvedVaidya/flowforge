@@ -3,17 +3,21 @@ package com.flowforge.core.execution;
 
 import com.flowforge.core.workflow.WorkflowDefinition;
 import com.flowforge.core.workflow.WorkflowExecution;
+import com.flowforge.core.workflow.WorkflowStatus;
 
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
 public final class WorkflowRunner {
@@ -22,12 +26,29 @@ public final class WorkflowRunner {
     private final RetryScheduler retryScheduler;
 
     /*
-     * Tracks active worker threads separately for each workflow execution.
+     * Tracks active worker threads separately for each workflow.
      */
     private final ConcurrentMap<
             WorkflowExecution,
             ConcurrentMap<String, Thread>
     > activeWorkers = new ConcurrentHashMap<>();
+
+    /*
+     * Tracks pending retries separately for each workflow.
+     */
+    private final ConcurrentMap<
+            WorkflowExecution,
+            ConcurrentMap<String, PendingRetry>
+    > pendingRetries = new ConcurrentHashMap<>();
+
+    /*
+     * Stores both the scheduled timer and the future
+     * representing completion of the retry operation.
+     */
+    private record PendingRetry(
+            ScheduledFuture<?> scheduledFuture,
+            CompletableFuture<Void> completion
+    ) {}
 
     public WorkflowRunner(
             ExecutorService executorService,
@@ -44,6 +65,12 @@ public final class WorkflowRunner {
         );
     }
 
+    /**
+     * Starts workflow execution.
+     *
+     * Validates all task actions before starting the workflow.
+     * Returns a future representing completion of the entire workflow.
+     */
     public CompletableFuture<Void> run(
             WorkflowExecution workflowExecution,
             Map<String, TaskAction> actions) {
@@ -61,7 +88,6 @@ public final class WorkflowRunner {
         WorkflowDefinition definition =
                 workflowExecution.getWorkflowDefinition();
 
-        // Validate before changing the workflow lifecycle.
         validateActions(definition, actions);
 
         workflowExecution.beginExecution();
@@ -70,6 +96,11 @@ public final class WorkflowRunner {
                 new ConcurrentHashMap<>();
 
         activeWorkers.put(workflowExecution, workers);
+
+        pendingRetries.put(
+                workflowExecution,
+                new ConcurrentHashMap<>()
+        );
 
         Map<String, CompletableFuture<Void>> futures =
                 new HashMap<>();
@@ -92,13 +123,19 @@ public final class WorkflowRunner {
                 );
 
         return CompletableFuture.allOf(allFutures)
-                .whenComplete((result, throwable) ->
-                        activeWorkers.remove(workflowExecution)
-                );
+                .whenComplete((result, throwable) -> {
+
+                    activeWorkers.remove(workflowExecution);
+                    pendingRetries.remove(workflowExecution);
+                });
     }
 
     /**
-     * Requests workflow cancellation and interrupts active workers.
+     * Requests workflow cancellation.
+     *
+     * 1. Updates workflow and task cancellation states.
+     * 2. Cancels pending scheduled retries.
+     * 3. Interrupts currently running worker threads.
      */
     public void cancel(WorkflowExecution workflowExecution) {
 
@@ -107,8 +144,9 @@ public final class WorkflowRunner {
                 "Workflow execution cannot be null"
         );
 
-        // Updates workflow and task cancellation state.
         workflowExecution.cancelWorkflow();
+
+        cancelPendingRetries(workflowExecution);
 
         ConcurrentMap<String, Thread> workers =
                 activeWorkers.get(workflowExecution);
@@ -122,6 +160,44 @@ public final class WorkflowRunner {
         }
     }
 
+    /**
+     * Cancels every pending retry belonging to a workflow.
+     */
+    private void cancelPendingRetries(
+            WorkflowExecution workflowExecution) {
+
+        ConcurrentMap<String, PendingRetry> retries =
+                pendingRetries.get(workflowExecution);
+
+        if (retries == null) {
+            return;
+        }
+
+        for (Map.Entry<String, PendingRetry> entry :
+                retries.entrySet()) {
+
+            String taskId = entry.getKey();
+
+            PendingRetry pendingRetry = entry.getValue();
+
+            pendingRetry.scheduledFuture().cancel(false);
+
+            pendingRetry.completion().completeExceptionally(
+                    new CancellationException(
+                            "Workflow cancelled while task "
+                                    + taskId + " was waiting for retry"
+                    )
+            );
+
+            retries.remove(taskId, pendingRetry);
+        }
+    }
+
+    /**
+     * Recursively schedules task dependencies.
+     *
+     * Each task is scheduled only once.
+     */
     private CompletableFuture<Void> scheduleTask(
             String taskId,
             WorkflowDefinition definition,
@@ -181,6 +257,9 @@ public final class WorkflowRunner {
         return taskFuture;
     }
 
+    /**
+     * Executes a task and manages its retry lifecycle.
+     */
     private CompletableFuture<Void> executeWithRetry(
             String taskId,
             WorkflowExecution execution,
@@ -198,9 +277,10 @@ public final class WorkflowRunner {
                     workers.put(taskId, currentWorker);
 
                     try {
+
                         /*
-                         * Cancellation may have been requested
-                         * immediately after the task started.
+                         * Handles cancellation occurring immediately
+                         * after the task starts.
                          */
                         if (execution.isTaskCancellationRequested(taskId)) {
                             currentWorker.interrupt();
@@ -209,8 +289,11 @@ public final class WorkflowRunner {
                         action.execute();
 
                         if (execution.isTaskCancellationRequested(taskId)) {
+
                             execution.markTaskCancelled(taskId);
+
                         } else {
+
                             execution.completeTask(taskId);
                         }
 
@@ -242,14 +325,19 @@ public final class WorkflowRunner {
                         }
 
                     } finally {
+
                         workers.remove(taskId, currentWorker);
                     }
 
                 }, executorService);
 
+        /*
+         * Handles task success, failure and retry scheduling.
+         */
         return executionFuture.handle((result, throwable) -> {
 
             if (throwable == null) {
+
                 return CompletableFuture.<Void>completedFuture(null);
             }
 
@@ -264,34 +352,14 @@ public final class WorkflowRunner {
                 CompletableFuture<Void> retryFuture =
                         new CompletableFuture<>();
 
-                retryScheduler.schedule(() -> {
-
-                    try {
-                        execution.prepareTaskRetry(taskId);
-
-                        executeWithRetry(
-                                taskId,
-                                execution,
-                                action,
-                                workers
-                        ).whenComplete((retryResult, retryError) -> {
-
-                            if (retryError == null) {
-                                retryFuture.complete(null);
-                            } else {
-                                retryFuture.completeExceptionally(
-                                        unwrap(retryError)
-                                );
-                            }
-                        });
-
-                    } catch (Exception retryException) {
-                        retryFuture.completeExceptionally(
-                                retryException
-                        );
-                    }
-
-                }, delay);
+                scheduleRetry(
+                        taskId,
+                        execution,
+                        action,
+                        delay,
+                        workers,
+                        retryFuture
+                );
 
                 return retryFuture;
             }
@@ -301,6 +369,129 @@ public final class WorkflowRunner {
         }).thenCompose(Function.identity());
     }
 
+    /**
+     * Schedules a retry and registers its cancellation handle.
+     *
+     * The retry is prevented from starting if workflow cancellation
+     * has already been requested.
+     */
+    private void scheduleRetry(
+            String taskId,
+            WorkflowExecution execution,
+            TaskAction action,
+            Duration delay,
+            ConcurrentMap<String, Thread> workers,
+            CompletableFuture<Void> retryFuture) {
+
+        ConcurrentMap<String, PendingRetry> retries =
+                pendingRetries.computeIfAbsent(
+                        execution,
+                        ignored -> new ConcurrentHashMap<>()
+                );
+
+        AtomicReference<PendingRetry> pendingReference =
+                new AtomicReference<>();
+
+        ScheduledFuture<?> scheduledFuture =
+                retryScheduler.schedule(() -> {
+
+                    PendingRetry pending = pendingReference.get();
+
+                    if (pending != null) {
+                        retries.remove(taskId, pending);
+                    }
+
+                    try {
+
+                        WorkflowStatus status = execution.getStatus();
+
+                        if (status == WorkflowStatus.CANCELLING
+                                || status == WorkflowStatus.CANCELLED) {
+
+                            throw new CancellationException(
+                                    "Workflow was cancelled before retry"
+                            );
+                        }
+
+                        /*
+                         * WorkflowExecution also checks its cancellation
+                         * state when preparing the next attempt.
+                         */
+                        execution.prepareTaskRetry(taskId);
+
+                        executeWithRetry(
+                                taskId,
+                                execution,
+                                action,
+                                workers
+                        ).whenComplete((result, error) -> {
+
+                            if (error == null) {
+
+                                retryFuture.complete(null);
+
+                            } else {
+
+                                retryFuture.completeExceptionally(
+                                        unwrap(error)
+                                );
+                            }
+                        });
+
+                    } catch (Exception exception) {
+
+                        retryFuture.completeExceptionally(exception);
+
+                    } finally {
+
+                        /*
+                         * Also removes the handle if the scheduled
+                         * callback started before registration finished.
+                         */
+                        PendingRetry current = pendingReference.get();
+
+                        if (current != null) {
+                            retries.remove(taskId, current);
+                        }
+                    }
+
+                }, delay);
+
+        PendingRetry pendingRetry =
+                new PendingRetry(scheduledFuture, retryFuture);
+
+        pendingReference.set(pendingRetry);
+
+        retries.put(taskId, pendingRetry);
+
+        /*
+         * Handles cancellation that occurred while the retry
+         * was being registered.
+         */
+        WorkflowStatus status = execution.getStatus();
+
+        if (status == WorkflowStatus.CANCELLING
+                || status == WorkflowStatus.CANCELLED) {
+
+            scheduledFuture.cancel(false);
+
+            retries.remove(taskId, pendingRetry);
+
+            retryFuture.completeExceptionally(
+                    new CancellationException(
+                            "Workflow was cancelled before retry"
+                    )
+            );
+
+        } else if (scheduledFuture.isDone()) {
+
+            retries.remove(taskId, pendingRetry);
+        }
+    }
+
+    /**
+     * Removes CompletionException wrappers.
+     */
     private Throwable unwrap(Throwable throwable) {
 
         Throwable current = throwable;
@@ -314,6 +505,9 @@ public final class WorkflowRunner {
         return current;
     }
 
+    /**
+     * Checks whether any predecessor failed, was skipped or cancelled.
+     */
     private boolean hasUnsuccessfulPredecessor(
             String taskId,
             WorkflowDefinition definition,
@@ -336,6 +530,9 @@ public final class WorkflowRunner {
         return false;
     }
 
+    /**
+     * Validates that every workflow task has exactly one action.
+     */
     private void validateActions(
             WorkflowDefinition definition,
             Map<String, TaskAction> actions) {

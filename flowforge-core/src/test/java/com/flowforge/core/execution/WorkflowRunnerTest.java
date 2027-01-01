@@ -4,9 +4,9 @@ package com.flowforge.core.execution;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 import java.time.Duration;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
@@ -35,15 +36,19 @@ class WorkflowRunnerTest {
     private WorkflowDefinition createWorkflow() {
 
         DAG dag = new DAG();
-        Map<String, TaskDefinition> tasks = new LinkedHashMap<>();
+
+        Map<String, TaskDefinition> tasks =
+                new LinkedHashMap<>();
 
         String[] taskIds = {"A", "B", "C", "D"};
 
         for (String taskId : taskIds) {
+
             TaskDefinition task =
                     new TaskDefinition(taskId, "Task " + taskId);
 
             tasks.put(taskId, task);
+
             dag.addNode(new DAGNode(taskId));
         }
 
@@ -84,11 +89,14 @@ class WorkflowRunnerTest {
     @Test
     void shouldExecuteCompleteWorkflow() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             WorkflowExecution execution =
                     new WorkflowExecution(createWorkflow());
 
@@ -104,6 +112,7 @@ class WorkflowRunnerTest {
             }
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
@@ -112,11 +121,14 @@ class WorkflowRunnerTest {
     @Test
     void shouldRespectTaskDependencies() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(3);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(3);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             WorkflowExecution execution =
                     new WorkflowExecution(createWorkflow());
 
@@ -141,29 +153,39 @@ class WorkflowRunnerTest {
             assertTrue(order.indexOf("C") < order.indexOf("D"));
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
     }
 
     @Test
-    void shouldExecuteIndependentTasksConcurrently() throws Exception {
+    void shouldExecuteIndependentTasksConcurrently()
+            throws Exception {
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
-        CountDownLatch branchesStarted = new CountDownLatch(2);
-        CountDownLatch releaseBranches = new CountDownLatch(1);
+        CountDownLatch branchesStarted =
+                new CountDownLatch(2);
+
+        CountDownLatch releaseBranches =
+                new CountDownLatch(1);
 
         try {
+
             WorkflowExecution execution =
                     new WorkflowExecution(createWorkflow());
 
             TaskAction blockingBranch = () -> {
+
                 branchesStarted.countDown();
 
                 if (!releaseBranches.await(5, TimeUnit.SECONDS)) {
+
                     throw new IllegalStateException(
                             "Timed out waiting for parallel branches"
                     );
@@ -189,6 +211,7 @@ class WorkflowRunnerTest {
             );
 
             releaseBranches.countDown();
+
             future.join();
 
             assertEquals(
@@ -197,7 +220,9 @@ class WorkflowRunnerTest {
             );
 
         } finally {
+
             releaseBranches.countDown();
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
@@ -206,11 +231,14 @@ class WorkflowRunnerTest {
     @Test
     void shouldMarkFailedTaskAndPropagateFailure() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             WorkflowExecution execution =
                     new WorkflowExecution(createWorkflow());
 
@@ -231,12 +259,28 @@ class WorkflowRunnerTest {
                     () -> runner.run(execution, actions).join()
             );
 
-            assertEquals(TaskStatus.FAILED, execution.getTaskStatus("A"));
-            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("B"));
-            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("C"));
-            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("D"));
+            assertEquals(
+                    TaskStatus.FAILED,
+                    execution.getTaskStatus("A")
+            );
+
+            assertEquals(
+                    TaskStatus.SKIPPED,
+                    execution.getTaskStatus("B")
+            );
+
+            assertEquals(
+                    TaskStatus.SKIPPED,
+                    execution.getTaskStatus("C")
+            );
+
+            assertEquals(
+                    TaskStatus.SKIPPED,
+                    execution.getTaskStatus("D")
+            );
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
@@ -245,11 +289,14 @@ class WorkflowRunnerTest {
     @Test
     void shouldRejectMissingTaskActions() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             WorkflowExecution execution =
                     new WorkflowExecution(createWorkflow());
 
@@ -265,6 +312,7 @@ class WorkflowRunnerTest {
             );
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
@@ -277,6 +325,7 @@ class WorkflowRunnerTest {
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             RetryScheduler retryScheduler =
                     new RetryScheduler(scheduledExecutor);
 
@@ -286,6 +335,7 @@ class WorkflowRunnerTest {
             );
 
         } finally {
+
             scheduledExecutor.shutdownNow();
         }
     }
@@ -293,11 +343,14 @@ class WorkflowRunnerTest {
     @Test
     void shouldSkipJoinTaskWhenOneBranchFails() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(3);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(3);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             WorkflowExecution execution =
                     new WorkflowExecution(createWorkflow());
 
@@ -318,12 +371,28 @@ class WorkflowRunnerTest {
                     () -> runner.run(execution, actions).join()
             );
 
-            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
-            assertEquals(TaskStatus.FAILED, execution.getTaskStatus("B"));
-            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("C"));
-            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("D"));
+            assertEquals(
+                    TaskStatus.COMPLETED,
+                    execution.getTaskStatus("A")
+            );
+
+            assertEquals(
+                    TaskStatus.FAILED,
+                    execution.getTaskStatus("B")
+            );
+
+            assertEquals(
+                    TaskStatus.COMPLETED,
+                    execution.getTaskStatus("C")
+            );
+
+            assertEquals(
+                    TaskStatus.SKIPPED,
+                    execution.getTaskStatus("D")
+            );
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
@@ -332,11 +401,14 @@ class WorkflowRunnerTest {
     @Test
     void shouldRetryTaskOnceAndCompleteSuccessfully() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             AtomicInteger attempts = new AtomicInteger();
 
             Map<String, RetryPolicy> retryPolicies = Map.of(
@@ -349,7 +421,10 @@ class WorkflowRunnerTest {
             );
 
             WorkflowExecution execution =
-                    new WorkflowExecution(createWorkflow(), retryPolicies);
+                    new WorkflowExecution(
+                            createWorkflow(),
+                            retryPolicies
+                    );
 
             Map<String, TaskAction> actions = Map.of(
                     "A", () -> {
@@ -368,9 +443,14 @@ class WorkflowRunnerTest {
             runner.run(execution, actions).join();
 
             assertEquals(2, attempts.get());
-            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
+
+            assertEquals(
+                    TaskStatus.COMPLETED,
+                    execution.getTaskStatus("A")
+            );
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
@@ -379,11 +459,14 @@ class WorkflowRunnerTest {
     @Test
     void shouldRetryTaskTwiceAndCompleteOnThirdAttempt() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             AtomicInteger attempts = new AtomicInteger();
 
             Map<String, RetryPolicy> retryPolicies = Map.of(
@@ -396,11 +479,16 @@ class WorkflowRunnerTest {
             );
 
             WorkflowExecution execution =
-                    new WorkflowExecution(createWorkflow(), retryPolicies);
+                    new WorkflowExecution(
+                            createWorkflow(),
+                            retryPolicies
+                    );
 
             Map<String, TaskAction> actions = Map.of(
                     "A", () -> {
-                        int currentAttempt = attempts.incrementAndGet();
+
+                        int currentAttempt =
+                                attempts.incrementAndGet();
 
                         if (currentAttempt <= 2) {
                             throw new RuntimeException("Temporary failure");
@@ -417,9 +505,14 @@ class WorkflowRunnerTest {
             runner.run(execution, actions).join();
 
             assertEquals(3, attempts.get());
-            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
+
+            assertEquals(
+                    TaskStatus.COMPLETED,
+                    execution.getTaskStatus("A")
+            );
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
@@ -428,11 +521,14 @@ class WorkflowRunnerTest {
     @Test
     void shouldFailTaskAfterExhaustingAllRetries() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(2);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             AtomicInteger attempts = new AtomicInteger();
 
             Map<String, RetryPolicy> retryPolicies = Map.of(
@@ -445,7 +541,10 @@ class WorkflowRunnerTest {
             );
 
             WorkflowExecution execution =
-                    new WorkflowExecution(createWorkflow(), retryPolicies);
+                    new WorkflowExecution(
+                            createWorkflow(),
+                            retryPolicies
+                    );
 
             Map<String, TaskAction> actions = Map.of(
                     "A", () -> {
@@ -466,9 +565,14 @@ class WorkflowRunnerTest {
             );
 
             assertEquals(3, attempts.get());
-            assertEquals(TaskStatus.FAILED, execution.getTaskStatus("A"));
+
+            assertEquals(
+                    TaskStatus.FAILED,
+                    execution.getTaskStatus("A")
+            );
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
@@ -477,13 +581,18 @@ class WorkflowRunnerTest {
     @Test
     void shouldExecuteDownstreamTasksAfterPredecessorRetrySucceeds() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(3);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(3);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             AtomicInteger attempts = new AtomicInteger();
-            AtomicInteger downstreamExecutions = new AtomicInteger();
+
+            AtomicInteger downstreamExecutions =
+                    new AtomicInteger();
 
             Map<String, RetryPolicy> retryPolicies = Map.of(
                     "A", new RetryPolicy(
@@ -495,7 +604,10 @@ class WorkflowRunnerTest {
             );
 
             WorkflowExecution execution =
-                    new WorkflowExecution(createWorkflow(), retryPolicies);
+                    new WorkflowExecution(
+                            createWorkflow(),
+                            retryPolicies
+                    );
 
             Map<String, TaskAction> actions = Map.of(
                     "A", () -> {
@@ -516,12 +628,28 @@ class WorkflowRunnerTest {
             assertEquals(2, attempts.get());
             assertEquals(1, downstreamExecutions.get());
 
-            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("A"));
-            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("B"));
-            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("C"));
-            assertEquals(TaskStatus.COMPLETED, execution.getTaskStatus("D"));
+            assertEquals(
+                    TaskStatus.COMPLETED,
+                    execution.getTaskStatus("A")
+            );
+
+            assertEquals(
+                    TaskStatus.COMPLETED,
+                    execution.getTaskStatus("B")
+            );
+
+            assertEquals(
+                    TaskStatus.COMPLETED,
+                    execution.getTaskStatus("C")
+            );
+
+            assertEquals(
+                    TaskStatus.COMPLETED,
+                    execution.getTaskStatus("D")
+            );
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
@@ -530,13 +658,18 @@ class WorkflowRunnerTest {
     @Test
     void shouldSkipDownstreamTasksWhenRetriesAreExhausted() {
 
-        ExecutorService executor = Executors.newFixedThreadPool(3);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(3);
+
         ScheduledExecutorService scheduledExecutor =
                 Executors.newSingleThreadScheduledExecutor();
 
         try {
+
             AtomicInteger attempts = new AtomicInteger();
-            AtomicInteger downstreamExecutions = new AtomicInteger();
+
+            AtomicInteger downstreamExecutions =
+                    new AtomicInteger();
 
             Map<String, RetryPolicy> retryPolicies = Map.of(
                     "A", new RetryPolicy(
@@ -548,7 +681,10 @@ class WorkflowRunnerTest {
             );
 
             WorkflowExecution execution =
-                    new WorkflowExecution(createWorkflow(), retryPolicies);
+                    new WorkflowExecution(
+                            createWorkflow(),
+                            retryPolicies
+                    );
 
             Map<String, TaskAction> actions = Map.of(
                     "A", () -> {
@@ -571,89 +707,245 @@ class WorkflowRunnerTest {
             assertEquals(2, attempts.get());
             assertEquals(0, downstreamExecutions.get());
 
-            assertEquals(TaskStatus.FAILED, execution.getTaskStatus("A"));
-            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("B"));
-            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("C"));
-            assertEquals(TaskStatus.SKIPPED, execution.getTaskStatus("D"));
+            assertEquals(
+                    TaskStatus.FAILED,
+                    execution.getTaskStatus("A")
+            );
+
+            assertEquals(
+                    TaskStatus.SKIPPED,
+                    execution.getTaskStatus("B")
+            );
+
+            assertEquals(
+                    TaskStatus.SKIPPED,
+                    execution.getTaskStatus("C")
+            );
+
+            assertEquals(
+                    TaskStatus.SKIPPED,
+                    execution.getTaskStatus("D")
+            );
 
         } finally {
+
             executor.shutdownNow();
             scheduledExecutor.shutdownNow();
         }
     }
 
-@Test
-void shouldCancelRunningTaskWhenWorkflowIsCancelled()
-        throws Exception {
+    @Test
+    void shouldCancelRunningTaskWhenWorkflowIsCancelled()
+            throws Exception {
 
-    ExecutorService executor =
-            Executors.newFixedThreadPool(2);
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
 
-    ScheduledExecutorService scheduledExecutor =
-            Executors.newSingleThreadScheduledExecutor();
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
 
-    CountDownLatch taskStarted = new CountDownLatch(1);
-    CountDownLatch taskInterrupted = new CountDownLatch(1);
+        CountDownLatch taskStarted =
+                new CountDownLatch(1);
 
-    try {
-        WorkflowExecution execution =
-                new WorkflowExecution(createWorkflow());
+        CountDownLatch taskInterrupted =
+                new CountDownLatch(1);
 
-        WorkflowRunner runner =
-                createRunner(executor, scheduledExecutor);
+        try {
 
-        TaskAction blockingAction = () -> {
-            taskStarted.countDown();
+            WorkflowExecution execution =
+                    new WorkflowExecution(createWorkflow());
 
-            try {
-                Thread.sleep(10_000);
-            } catch (InterruptedException exception) {
-                taskInterrupted.countDown();
-                throw exception;
-            }
-        };
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
 
-        Map<String, TaskAction> actions = Map.of(
-                "A", blockingAction,
-                "B", () -> {},
-                "C", () -> {},
-                "D", () -> {}
-        );
+            TaskAction blockingAction = () -> {
 
-        CompletableFuture<Void> future =
-                runner.run(execution, actions);
+                taskStarted.countDown();
 
-        assertTrue(
-                taskStarted.await(2, TimeUnit.SECONDS),
-                "Task A should start"
-        );
+                try {
 
-        runner.cancel(execution);
+                    Thread.sleep(10_000);
 
-        assertTrue(
-                taskInterrupted.await(2, TimeUnit.SECONDS),
-                "Running task should receive interruption"
-        );
+                } catch (InterruptedException exception) {
 
-        assertThrows(
-                ExecutionException.class,
-                () -> future.get(2, TimeUnit.SECONDS)
-        );
+                    taskInterrupted.countDown();
 
-        assertEquals(
-                TaskStatus.CANCELLED,
-                execution.getTaskStatus("A")
-        );
+                    throw exception;
+                }
+            };
 
-        assertEquals(
-                WorkflowStatus.CANCELLED,
-                execution.getStatus()
-        );
+            Map<String, TaskAction> actions = Map.of(
+                    "A", blockingAction,
+                    "B", () -> {},
+                    "C", () -> {},
+                    "D", () -> {}
+            );
 
-    } finally {
-        executor.shutdownNow();
-        scheduledExecutor.shutdownNow();
+            CompletableFuture<Void> future =
+                    runner.run(execution, actions);
+
+            assertTrue(
+                    taskStarted.await(2, TimeUnit.SECONDS),
+                    "Task A should start"
+            );
+
+            runner.cancel(execution);
+
+            assertTrue(
+                    taskInterrupted.await(2, TimeUnit.SECONDS),
+                    "Running task should receive interruption"
+            );
+
+            assertThrows(
+                    ExecutionException.class,
+                    () -> future.get(2, TimeUnit.SECONDS)
+            );
+
+            assertEquals(
+                    TaskStatus.CANCELLED,
+                    execution.getTaskStatus("A")
+            );
+
+            assertEquals(
+                    WorkflowStatus.CANCELLED,
+                    execution.getStatus()
+            );
+
+        } finally {
+
+            executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
+        }
     }
-}
 
+    @Test
+    void shouldCancelPendingRetryWhenWorkflowIsCancelled()
+            throws Exception {
+
+        ExecutorService executor =
+                Executors.newFixedThreadPool(2);
+
+        ScheduledExecutorService scheduledExecutor =
+                Executors.newSingleThreadScheduledExecutor();
+
+        try {
+
+            AtomicInteger attempts = new AtomicInteger();
+
+            CountDownLatch firstAttemptCompleted =
+                    new CountDownLatch(1);
+
+            /*
+             * A has two allowed attempts.
+             * Its retry is delayed for five seconds,
+             * giving this test time to cancel the workflow.
+             */
+            Map<String, RetryPolicy> retryPolicies = Map.of(
+                    "A", new RetryPolicy(
+                            2,
+                            Duration.ofSeconds(5),
+                            Duration.ofSeconds(5),
+                            1
+                    )
+            );
+
+            WorkflowExecution execution =
+                    new WorkflowExecution(
+                            createWorkflow(),
+                            retryPolicies
+                    );
+
+            WorkflowRunner runner =
+                    createRunner(executor, scheduledExecutor);
+
+            TaskAction retryingAction = () -> {
+
+                attempts.incrementAndGet();
+
+                firstAttemptCompleted.countDown();
+
+                throw new RuntimeException("Temporary failure");
+            };
+
+            Map<String, TaskAction> actions = Map.of(
+                    "A", retryingAction,
+                    "B", () -> {},
+                    "C", () -> {},
+                    "D", () -> {}
+            );
+
+            CompletableFuture<Void> future =
+                    runner.run(execution, actions);
+
+            assertTrue(
+                    firstAttemptCompleted.await(2, TimeUnit.SECONDS),
+                    "First attempt did not execute"
+            );
+
+            /*
+             * Wait until the failed attempt has transitioned
+             * into RETRY_WAITING.
+             */
+            long deadline =
+                    System.nanoTime()
+                            + TimeUnit.SECONDS.toNanos(2);
+
+            while (execution.getTaskStatus("A")
+                    != TaskStatus.RETRY_WAITING) {
+
+                if (System.nanoTime() >= deadline) {
+
+                    fail(
+                            "Task did not enter RETRY_WAITING"
+                    );
+                }
+
+                Thread.sleep(10);
+            }
+
+            assertEquals(
+                    TaskStatus.RETRY_WAITING,
+                    execution.getTaskStatus("A")
+            );
+
+            /*
+             * Cancel before the five-second retry delay expires.
+             */
+            runner.cancel(execution);
+
+            /*
+             * Verify that the overall workflow future completes
+             * exceptionally instead of waiting for the retry timer.
+             */
+            boolean completedExceptionally =
+                    future.handle(
+                            (result, throwable) -> throwable != null
+                    ).get(2, TimeUnit.SECONDS);
+
+            assertTrue(
+                    completedExceptionally,
+                    "Cancelled workflow should complete exceptionally"
+            );
+
+            /*
+             * The second attempt must never execute.
+             */
+            assertEquals(1, attempts.get());
+
+            assertEquals(
+                    TaskStatus.CANCELLED,
+                    execution.getTaskStatus("A")
+            );
+
+            assertEquals(
+                    WorkflowStatus.CANCELLED,
+                    execution.getStatus()
+            );
+
+        } finally {
+
+            executor.shutdownNow();
+            scheduledExecutor.shutdownNow();
+        }
+    }
 }

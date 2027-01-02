@@ -9,12 +9,14 @@ public enum TaskStatus {
     COMPLETED,
     FAILED,
     CANCELLED,
-    SKIPPED;
+    SKIPPED,
+    TIMED_OUT;
 
     public boolean isTerminal() {
         return this == COMPLETED
                 || this == FAILED
                 || this == CANCELLED
-                || this == SKIPPED;
+                || this == SKIPPED
+                || this == TIMED_OUT;
     }
 }

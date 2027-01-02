@@ -1,4 +1,3 @@
-
 package com.flowforge.core.execution;
 
 import java.time.Instant;
@@ -68,6 +67,24 @@ public final class TaskAttempt {
         requireStatus(TaskAttemptStatus.RUNNING);
 
         this.status = TaskAttemptStatus.CANCELLED;
+        this.finishedAt = Instant.now();
+    }
+
+    /**
+     * Marks a running attempt as timed out.
+     */
+    public synchronized void timeOut(String failureMessage) {
+
+        requireStatus(TaskAttemptStatus.RUNNING);
+
+        if (failureMessage == null || failureMessage.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Timeout message cannot be null or empty"
+            );
+        }
+
+        this.status = TaskAttemptStatus.TIMED_OUT;
+        this.failureMessage = failureMessage;
         this.finishedAt = Instant.now();
     }
 

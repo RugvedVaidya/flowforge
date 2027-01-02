@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -948,4 +949,453 @@ class WorkflowRunnerTest {
             scheduledExecutor.shutdownNow();
         }
     }
+
+
+@Test
+void shouldCompleteTaskBeforeTimeout() {
+
+    ExecutorService executor =
+            Executors.newFixedThreadPool(2);
+
+    ScheduledExecutorService scheduledExecutor =
+            Executors.newSingleThreadScheduledExecutor();
+
+    try {
+
+        WorkflowExecution execution =
+                new WorkflowExecution(createWorkflow());
+
+        WorkflowRunner runner =
+                createRunner(executor, scheduledExecutor);
+
+        runner.run(
+                execution,
+                createActions(),
+                Map.of(
+                        "A", Duration.ofSeconds(5),
+                        "B", Duration.ofSeconds(5),
+                        "C", Duration.ofSeconds(5),
+                        "D", Duration.ofSeconds(5)
+                )
+        ).join();
+
+        assertEquals(
+                TaskStatus.COMPLETED,
+                execution.getTaskStatus("A")
+        );
+
+        assertEquals(
+                WorkflowStatus.COMPLETED,
+                execution.getStatus()
+        );
+
+        assertEquals(
+                TaskAttemptStatus.SUCCEEDED,
+                execution.getExecution("A")
+                        .getAttempts()
+                        .get(0)
+                        .getStatus()
+        );
+
+    } finally {
+
+        executor.shutdownNow();
+        scheduledExecutor.shutdownNow();
+    }
+}
+
+@Test
+void shouldTimeOutTaskWhenExecutionExceedsLimit() {
+
+    ExecutorService executor =
+            Executors.newFixedThreadPool(2);
+
+    ScheduledExecutorService scheduledExecutor =
+            Executors.newSingleThreadScheduledExecutor();
+
+    try {
+
+        WorkflowExecution execution =
+                new WorkflowExecution(createWorkflow());
+
+        WorkflowRunner runner =
+                createRunner(executor, scheduledExecutor);
+
+        TaskAction blockingAction = () -> {
+            Thread.sleep(5_000);
+        };
+
+        Map<String, TaskAction> actions = Map.of(
+                "A", blockingAction,
+                "B", () -> {},
+                "C", () -> {},
+                "D", () -> {}
+        );
+
+        assertThrows(
+                CompletionException.class,
+                () -> runner.run(
+                        execution,
+                        actions,
+                        Map.of(
+                                "A", Duration.ofMillis(200)
+                        )
+                ).join()
+        );
+
+        assertEquals(
+                TaskStatus.TIMED_OUT,
+                execution.getTaskStatus("A")
+        );
+
+        assertEquals(
+                TaskAttemptStatus.TIMED_OUT,
+                execution.getExecution("A")
+                        .getAttempts()
+                        .get(0)
+                        .getStatus()
+        );
+
+        assertEquals(
+                TaskStatus.SKIPPED,
+                execution.getTaskStatus("B")
+        );
+
+        assertEquals(
+                TaskStatus.SKIPPED,
+                execution.getTaskStatus("C")
+        );
+
+        assertEquals(
+                TaskStatus.SKIPPED,
+                execution.getTaskStatus("D")
+        );
+
+        assertEquals(
+                WorkflowStatus.FAILED,
+                execution.getStatus()
+        );
+
+    } finally {
+
+        executor.shutdownNow();
+        scheduledExecutor.shutdownNow();
+    }
+}
+
+@Test
+void shouldRetryTimedOutTaskAndCompleteSuccessfully() {
+
+    ExecutorService executor =
+            Executors.newFixedThreadPool(2);
+
+    ScheduledExecutorService scheduledExecutor =
+            Executors.newSingleThreadScheduledExecutor();
+
+    try {
+
+        AtomicInteger attempts = new AtomicInteger();
+
+        Map<String, RetryPolicy> retryPolicies = Map.of(
+                "A", new RetryPolicy(
+                        2,
+                        Duration.ofMillis(10),
+                        Duration.ofMillis(10),
+                        1
+                )
+        );
+
+        WorkflowExecution execution =
+                new WorkflowExecution(
+                        createWorkflow(),
+                        retryPolicies
+                );
+
+        Map<String, TaskAction> actions = Map.of(
+                "A", () -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        Thread.sleep(5_000);
+                    }
+                },
+                "B", () -> {},
+                "C", () -> {},
+                "D", () -> {}
+        );
+
+        WorkflowRunner runner =
+                createRunner(executor, scheduledExecutor);
+
+        runner.run(
+                execution,
+                actions,
+                Map.of(
+                        "A", Duration.ofMillis(200)
+                )
+        ).join();
+
+        assertEquals(2, attempts.get());
+
+        assertEquals(
+                TaskStatus.COMPLETED,
+                execution.getTaskStatus("A")
+        );
+
+        assertEquals(
+                TaskAttemptStatus.TIMED_OUT,
+                execution.getExecution("A")
+                        .getAttempts()
+                        .get(0)
+                        .getStatus()
+        );
+
+        assertEquals(
+                TaskAttemptStatus.SUCCEEDED,
+                execution.getExecution("A")
+                        .getAttempts()
+                        .get(1)
+                        .getStatus()
+        );
+
+        assertEquals(
+                WorkflowStatus.COMPLETED,
+                execution.getStatus()
+        );
+
+    } finally {
+
+        executor.shutdownNow();
+        scheduledExecutor.shutdownNow();
+    }
+}
+
+@Test
+void shouldFailAfterAllTimedOutAttemptsAreExhausted() {
+
+    ExecutorService executor =
+            Executors.newFixedThreadPool(2);
+
+    ScheduledExecutorService scheduledExecutor =
+            Executors.newSingleThreadScheduledExecutor();
+
+    try {
+
+        AtomicInteger attempts = new AtomicInteger();
+
+        Map<String, RetryPolicy> retryPolicies = Map.of(
+                "A", new RetryPolicy(
+                        2,
+                        Duration.ofMillis(10),
+                        Duration.ofMillis(10),
+                        1
+                )
+        );
+
+        WorkflowExecution execution =
+                new WorkflowExecution(
+                        createWorkflow(),
+                        retryPolicies
+                );
+
+        Map<String, TaskAction> actions = Map.of(
+                "A", () -> {
+                    attempts.incrementAndGet();
+                    Thread.sleep(5_000);
+                },
+                "B", () -> {},
+                "C", () -> {},
+                "D", () -> {}
+        );
+
+        WorkflowRunner runner =
+                createRunner(executor, scheduledExecutor);
+
+        assertThrows(
+                CompletionException.class,
+                () -> runner.run(
+                        execution,
+                        actions,
+                        Map.of(
+                                "A", Duration.ofMillis(200)
+                        )
+                ).join()
+        );
+
+        assertEquals(2, attempts.get());
+
+        assertEquals(
+                TaskStatus.TIMED_OUT,
+                execution.getTaskStatus("A")
+        );
+
+        assertEquals(
+                TaskAttemptStatus.TIMED_OUT,
+                execution.getExecution("A")
+                        .getAttempts()
+                        .get(0)
+                        .getStatus()
+        );
+
+        assertEquals(
+                TaskAttemptStatus.TIMED_OUT,
+                execution.getExecution("A")
+                        .getAttempts()
+                        .get(1)
+                        .getStatus()
+        );
+
+        assertEquals(
+                TaskStatus.SKIPPED,
+                execution.getTaskStatus("B")
+        );
+
+        assertEquals(
+                TaskStatus.SKIPPED,
+                execution.getTaskStatus("C")
+        );
+
+        assertEquals(
+                TaskStatus.SKIPPED,
+                execution.getTaskStatus("D")
+        );
+
+        assertEquals(
+                WorkflowStatus.FAILED,
+                execution.getStatus()
+        );
+
+    } finally {
+
+        executor.shutdownNow();
+        scheduledExecutor.shutdownNow();
+    }
+}
+
+@Test
+void shouldRejectInvalidTaskTimeoutConfigurations() {
+
+    ExecutorService executor =
+            Executors.newFixedThreadPool(2);
+
+    ScheduledExecutorService scheduledExecutor =
+            Executors.newSingleThreadScheduledExecutor();
+
+    try {
+
+        WorkflowRunner runner =
+                createRunner(executor, scheduledExecutor);
+
+        WorkflowExecution execution =
+                new WorkflowExecution(createWorkflow());
+
+        Map<String, TaskAction> actions = createActions();
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> runner.run(
+                        execution,
+                        actions,
+                        Map.of(
+                                "UNKNOWN",
+                                Duration.ofSeconds(1)
+                        )
+                )
+        );
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> runner.run(
+                        new WorkflowExecution(createWorkflow()),
+                        actions,
+                        Map.of(
+                                "A",
+                                Duration.ZERO
+                        )
+                )
+        );
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> runner.run(
+                        new WorkflowExecution(createWorkflow()),
+                        actions,
+                        Map.of(
+                                "A",
+                                Duration.ofMillis(-1)
+                        )
+                )
+        );
+
+    } finally {
+
+        executor.shutdownNow();
+        scheduledExecutor.shutdownNow();
+    }
+}
+
+@Test
+void shouldNotAllowStaleTimeoutToAffectNewAttempt() {
+
+    TaskDefinition taskDefinition =
+            new TaskDefinition("A", "Task A");
+
+    RetryPolicy retryPolicy =
+            new RetryPolicy(
+                    2,
+                    Duration.ofMillis(10),
+                    Duration.ofMillis(10),
+                    1
+            );
+
+    TaskExecution taskExecution =
+            new TaskExecution(
+                    taskDefinition,
+                    retryPolicy
+            );
+
+    taskExecution.markReady();
+    taskExecution.start();
+
+    java.util.UUID firstAttemptId =
+            taskExecution.getCurrentAttemptId();
+
+    assertTrue(
+            taskExecution.timeOut(
+                    firstAttemptId,
+                    "First attempt timed out"
+            )
+    );
+
+    assertEquals(
+            TaskStatus.RETRY_WAITING,
+            taskExecution.getStatus()
+    );
+
+    taskExecution.prepareForRetry();
+    taskExecution.start();
+
+    java.util.UUID secondAttemptId =
+            taskExecution.getCurrentAttemptId();
+
+    assertFalse(
+            firstAttemptId.equals(secondAttemptId)
+    );
+
+    assertFalse(
+            taskExecution.timeOut(
+                    firstAttemptId,
+                    "Stale timeout callback"
+            )
+    );
+
+    assertEquals(
+            TaskStatus.RUNNING,
+            taskExecution.getStatus()
+    );
+
+    assertEquals(
+            secondAttemptId,
+            taskExecution.getCurrentAttemptId()
+    );
+}
+
 }

@@ -25,22 +25,12 @@ public final class TaskExecution {
     private String failureMessage;
     private boolean cancellationRequested;
 
-    public TaskExecution(TaskDefinition taskDefinition) {
-        this(
-                taskDefinition,
-                new RetryPolicy(
-                        1,
-                        Duration.ZERO,
-                        Duration.ZERO,
-                        1
-                )
-        );
-    }
-
     public TaskExecution(
             TaskDefinition taskDefinition,
-            RetryPolicy retryPolicy
-    ) {
+            RetryPolicy retryPolicy) {
+
+        this.id = UUID.randomUUID();
+
         this.taskDefinition = Objects.requireNonNull(
                 taskDefinition,
                 "Task definition cannot be null"
@@ -51,55 +41,78 @@ public final class TaskExecution {
                 "Retry policy cannot be null"
         );
 
-        this.id = UUID.randomUUID();
         this.createdAt = Instant.now();
-        this.status = TaskStatus.PENDING;
         this.attempts = new ArrayList<>();
+        this.status = TaskStatus.PENDING;
         this.cancellationRequested = false;
     }
 
+    public TaskExecution(TaskDefinition taskDefinition) {
+        this(
+                taskDefinition,
+                new RetryPolicy(
+                        1,
+                        Duration.ZERO,
+                        Duration.ZERO,
+                        1L
+                )
+        );
+    }
     public synchronized void markReady() {
+
         requireStatus(TaskStatus.PENDING);
+
         this.status = TaskStatus.READY;
     }
 
     public synchronized void start() {
+
         requireStatus(TaskStatus.READY);
 
-        TaskAttempt attempt = new TaskAttempt(attempts.size() + 1);
+        if (cancellationRequested) {
+            throw new IllegalStateException(
+                    "Cannot start a task with cancellation requested"
+            );
+        }
+
+        TaskAttempt attempt = new TaskAttempt(
+                attempts.size() + 1
+        );
+
         attempt.start();
 
         attempts.add(attempt);
 
-        this.status = TaskStatus.RUNNING;
-
         if (startedAt == null) {
             startedAt = Instant.now();
         }
+
+        status = TaskStatus.RUNNING;
     }
 
     public synchronized void complete() {
+
         requireStatus(TaskStatus.RUNNING);
 
         if (cancellationRequested) {
             throw new IllegalStateException(
-                    "Cannot complete a task after cancellation was requested"
+                    "Cannot complete a task with cancellation requested"
             );
         }
 
         getCurrentAttempt().complete();
 
-        this.status = TaskStatus.COMPLETED;
-        this.finishedAt = Instant.now();
-        this.failureMessage = null;
+        status = TaskStatus.COMPLETED;
+        finishedAt = Instant.now();
     }
 
     public synchronized void fail(String failureMessage) {
+
         requireStatus(TaskStatus.RUNNING);
 
         if (cancellationRequested) {
             throw new IllegalStateException(
-                    "Cannot fail a task after cancellation was requested"
+                    "Cannot fail a task with cancellation requested"
             );
         }
 
@@ -113,23 +126,85 @@ public final class TaskExecution {
 
         this.failureMessage = failureMessage;
 
-        int currentAttempt = attempts.size();
+        if (retryPolicy.canRetry(attempts.size())) {
 
-        if (retryPolicy.canRetry(currentAttempt)) {
-            this.status = TaskStatus.RETRY_WAITING;
+            status = TaskStatus.RETRY_WAITING;
+
         } else {
-            this.status = TaskStatus.FAILED;
-            this.finishedAt = Instant.now();
+
+            status = TaskStatus.FAILED;
+            finishedAt = Instant.now();
         }
     }
 
+    /**
+     * Marks the current running attempt as timed out.
+     *
+     * If retries remain, the task enters RETRY_WAITING.
+     * Otherwise, the task becomes TIMED_OUT.
+     *
+     * Returns false if the task is no longer running.
+     */
+    public synchronized boolean timeOut(String timeoutMessage) {
+        if (status != TaskStatus.RUNNING || cancellationRequested) {
+            return false;
+        }
+
+        return timeOut(getCurrentAttemptId(), timeoutMessage);
+    }
+
+    public synchronized boolean timeOut(
+            UUID expectedAttemptId,
+            String timeoutMessage
+    ) {
+        if (status != TaskStatus.RUNNING || cancellationRequested) {
+            return false;
+        }
+
+        if (expectedAttemptId == null
+                || !getCurrentAttemptId().equals(expectedAttemptId)) {
+            return false;
+        }
+
+        if (timeoutMessage == null || timeoutMessage.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Timeout message cannot be null or empty"
+            );
+        }
+
+        getCurrentAttempt().timeOut(timeoutMessage);
+
+        if (retryPolicy.canRetry(attempts.size())) {
+            status = TaskStatus.RETRY_WAITING;
+        } else {
+            status = TaskStatus.TIMED_OUT;
+            finishedAt = Instant.now();
+            failureMessage = timeoutMessage;
+        }
+
+        return true;
+    }
+
     public synchronized void prepareForRetry() {
+
         requireStatus(TaskStatus.RETRY_WAITING);
-        this.status = TaskStatus.READY;
+
+        if (cancellationRequested) {
+            throw new IllegalStateException(
+                    "Cannot retry a task with cancellation requested"
+            );
+        }
+
+        status = TaskStatus.READY;
     }
 
     public synchronized Duration getNextRetryDelay() {
-        requireStatus(TaskStatus.RETRY_WAITING);
+
+        if (status != TaskStatus.RETRY_WAITING) {
+            throw new IllegalStateException(
+                    "Task is not waiting for retry"
+            );
+        }
 
         return retryPolicy.getDelayBeforeNextAttempt(
                 attempts.size()
@@ -137,7 +212,7 @@ public final class TaskExecution {
     }
 
     /**
-     * Immediately cancels a task that is not currently executing.
+     * Immediately cancels a task that has not started.
      */
     public synchronized void cancel() {
 
@@ -147,19 +222,21 @@ public final class TaskExecution {
 
             throw new IllegalStateException(
                     "Only pending, ready or retry-waiting tasks "
-                            + "can be cancelled immediately"
+                            + "can be cancelled directly"
             );
         }
 
-        this.status = TaskStatus.CANCELLED;
-        this.finishedAt = Instant.now();
+        status = TaskStatus.CANCELLED;
+        finishedAt = Instant.now();
     }
 
     /**
-     * Requests cancellation of a currently running task.
-     * The task remains RUNNING until its execution actually stops.
+     * Requests cancellation of a running task.
+     * The runner must interrupt the worker and call markCancelled()
+     * after the worker stops.
      */
     public synchronized void requestCancellation() {
+
         requireStatus(TaskStatus.RUNNING);
 
         if (cancellationRequested) {
@@ -168,7 +245,7 @@ public final class TaskExecution {
             );
         }
 
-        this.cancellationRequested = true;
+        cancellationRequested = true;
     }
 
     public synchronized boolean isCancellationRequested() {
@@ -176,35 +253,40 @@ public final class TaskExecution {
     }
 
     /**
-     * Marks a running task as cancelled after its execution has stopped.
+     * Finalizes cancellation after a running worker has stopped.
      */
     public synchronized void markCancelled() {
+
         requireStatus(TaskStatus.RUNNING);
 
         if (!cancellationRequested) {
             throw new IllegalStateException(
-                    "Cancellation must be requested before marking "
-                            + "a running task as cancelled"
+                    "Cancellation has not been requested"
             );
         }
 
         getCurrentAttempt().cancel();
 
-        this.status = TaskStatus.CANCELLED;
-        this.finishedAt = Instant.now();
+        status = TaskStatus.CANCELLED;
+        finishedAt = Instant.now();
     }
 
+    /**
+     * Skips a task that has not started.
+     */
     public synchronized void skip() {
+
         requireStatus(TaskStatus.PENDING);
 
-        this.status = TaskStatus.SKIPPED;
-        this.finishedAt = Instant.now();
+        status = TaskStatus.SKIPPED;
+        finishedAt = Instant.now();
     }
 
     private TaskAttempt getCurrentAttempt() {
+
         if (attempts.isEmpty()) {
             throw new IllegalStateException(
-                    "No task attempt exists"
+                    "Task has no execution attempts"
             );
         }
 
@@ -212,12 +294,13 @@ public final class TaskExecution {
     }
 
     private void requireStatus(TaskStatus expectedStatus) {
-        if (this.status != expectedStatus) {
+
+        if (status != expectedStatus) {
             throw new IllegalStateException(
                     "Invalid task state transition. Expected "
                             + expectedStatus
                             + " but found "
-                            + this.status
+                            + status
             );
         }
     }
@@ -228,6 +311,10 @@ public final class TaskExecution {
 
     public TaskDefinition getTaskDefinition() {
         return taskDefinition;
+    }
+
+    public RetryPolicy getRetryPolicy() {
+        return retryPolicy;
     }
 
     public Instant getCreatedAt() {
@@ -246,21 +333,26 @@ public final class TaskExecution {
         return finishedAt;
     }
 
+    public synchronized int getAttemptCount() {
+        return attempts.size();
+    }
+    
     public synchronized String getFailureMessage() {
         return failureMessage;
     }
 
-    public synchronized int getAttemptCount() {
-        return attempts.size();
-    }
-
     public synchronized List<TaskAttempt> getAttempts() {
+
         return Collections.unmodifiableList(
                 new ArrayList<>(attempts)
         );
     }
 
-    public RetryPolicy getRetryPolicy() {
-        return retryPolicy;
+    public synchronized UUID getCurrentAttemptId() {
+        if (attempts.isEmpty()) {
+            throw new IllegalStateException("Task has no execution attempts");
+        }
+
+        return attempts.get(attempts.size() - 1).getId();
     }
 }

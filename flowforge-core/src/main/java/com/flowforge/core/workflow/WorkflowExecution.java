@@ -79,10 +79,6 @@ public final class WorkflowExecution {
             taskExecutions.put(taskId, taskExecution);
         }
 
-        /*
-         * Root tasks have no predecessors.
-         * They are immediately marked READY.
-         */
         for (String taskId : workflowDefinition.getTaskIds()) {
 
             if (workflowDefinition.getPredecessors(taskId).isEmpty()) {
@@ -115,9 +111,6 @@ public final class WorkflowExecution {
         }
     }
 
-    /**
-     * Starts a task execution.
-     */
     public synchronized void startTask(String taskId) {
 
         ensureWorkflowAcceptsExecution();
@@ -137,11 +130,6 @@ public final class WorkflowExecution {
         updateWorkflowStatus();
     }
 
-    /**
-     * Completes a task without publishing a result.
-     *
-     * Retained for backward compatibility.
-     */
     public synchronized void completeTask(String taskId) {
 
         TaskExecution execution = getExecution(taskId);
@@ -153,12 +141,6 @@ public final class WorkflowExecution {
         updateWorkflowStatus();
     }
 
-    /**
-     * Completes a task and publishes its result.
-     *
-     * Result publication and successor unlocking happen
-     * within the same synchronized workflow operation.
-     */
     public synchronized void completeTask(
             String taskId,
             TaskResult result,
@@ -173,10 +155,6 @@ public final class WorkflowExecution {
         updateWorkflowStatus();
     }
 
-    /**
-     * Unlocks successors only after all their dependencies
-     * have completed successfully.
-     */
     private void unlockSuccessors(String taskId) {
 
         for (String successorId :
@@ -193,14 +171,6 @@ public final class WorkflowExecution {
         }
     }
 
-    /**
-     * Returns successful predecessor results for a task.
-     *
-     * The returned map is keyed by predecessor task ID.
-     *
-     * Predecessors completed through the legacy completeTask()
-     * API without publishing a result are omitted.
-     */
     public synchronized Map<String, TaskResult> getPredecessorResults(
             String taskId) {
 
@@ -231,12 +201,6 @@ public final class WorkflowExecution {
         return Collections.unmodifiableMap(results);
     }
 
-    /**
-     * Returns a specific predecessor's published result.
-     *
-     * Throws an exception if that predecessor has not published
-     * a result.
-     */
     public synchronized TaskResult getPredecessorResult(
             String taskId,
             String predecessorId) {
@@ -259,9 +223,6 @@ public final class WorkflowExecution {
         return result;
     }
 
-    /**
-     * Retrieves one named output from a specific predecessor.
-     */
     public synchronized Object getPredecessorOutput(
             String taskId,
             String predecessorId,
@@ -278,10 +239,6 @@ public final class WorkflowExecution {
         ).getOutput(outputName);
     }
 
-    /**
-     * Validates that the specified task is an actual
-     * predecessor of the downstream task.
-     */
     private void validatePredecessor(
             String taskId,
             String predecessorId) {
@@ -315,9 +272,6 @@ public final class WorkflowExecution {
         }
     }
 
-    /**
-     * Marks a task as failed.
-     */
     public synchronized void failTask(
             String taskId,
             String failureMessage) {
@@ -329,9 +283,6 @@ public final class WorkflowExecution {
         updateWorkflowStatus();
     }
 
-    /**
-     * Records a task execution timeout.
-     */
     public synchronized boolean timeoutTask(
             String taskId,
             String timeoutMessage) {
@@ -347,9 +298,6 @@ public final class WorkflowExecution {
         return timedOut;
     }
 
-    /**
-     * Cancels an individual task.
-     */
     public synchronized void cancelTask(String taskId) {
 
         TaskExecution execution = getExecution(taskId);
@@ -363,9 +311,6 @@ public final class WorkflowExecution {
         updateWorkflowStatus();
     }
 
-    /**
-     * Requests cancellation of the entire workflow.
-     */
     public synchronized void cancelWorkflow() {
 
         if (status.isTerminal()) {
@@ -396,19 +341,12 @@ public final class WorkflowExecution {
         updateWorkflowStatus();
     }
 
-    /**
-     * Checks whether cancellation has been requested
-     * for a particular task.
-     */
     public synchronized boolean isTaskCancellationRequested(
             String taskId) {
 
         return getExecution(taskId).isCancellationRequested();
     }
 
-    /**
-     * Finalizes cancellation after a running worker has stopped.
-     */
     public synchronized void markTaskCancelled(String taskId) {
 
         TaskExecution execution = getExecution(taskId);
@@ -427,9 +365,6 @@ public final class WorkflowExecution {
         updateWorkflowStatus();
     }
 
-    /**
-     * Marks pending tasks as skipped.
-     */
     public synchronized void skipTasks(String... taskIds) {
 
         Objects.requireNonNull(
@@ -444,16 +379,10 @@ public final class WorkflowExecution {
         updateWorkflowStatus();
     }
 
-    /**
-     * Returns the status of a particular task.
-     */
     public synchronized TaskStatus getTaskStatus(String taskId) {
         return getExecution(taskId).getStatus();
     }
 
-    /**
-     * Returns an immutable snapshot of all task statuses.
-     */
     public synchronized Map<String, TaskStatus> getTaskStatuses() {
 
         Map<String, TaskStatus> statuses = new LinkedHashMap<>();
@@ -470,16 +399,10 @@ public final class WorkflowExecution {
         return Collections.unmodifiableMap(statuses);
     }
 
-    /**
-     * Returns the delay before the next retry attempt.
-     */
     public synchronized Duration getTaskRetryDelay(String taskId) {
         return getExecution(taskId).getNextRetryDelay();
     }
 
-    /**
-     * Prepares a task for its next retry attempt.
-     */
     public synchronized void prepareTaskRetry(String taskId) {
 
         ensureWorkflowAcceptsExecution();
@@ -507,9 +430,6 @@ public final class WorkflowExecution {
         return createdAt;
     }
 
-    /**
-     * Returns the runtime execution object for a task.
-     */
     public synchronized TaskExecution getExecution(String taskId) {
 
         TaskExecution execution = taskExecutions.get(taskId);
@@ -524,10 +444,6 @@ public final class WorkflowExecution {
         return execution;
     }
 
-    /**
-     * Checks whether every predecessor of a task
-     * has completed successfully.
-     */
     public synchronized boolean areAllDependenciesCompleted(
             String taskId) {
 
@@ -546,9 +462,6 @@ public final class WorkflowExecution {
         return true;
     }
 
-    /**
-     * Marks this workflow as being managed by WorkflowRunner.
-     */
     public synchronized void beginExecution() {
 
         if (status != WorkflowStatus.CREATED || managedExecution) {
@@ -561,9 +474,6 @@ public final class WorkflowExecution {
         managedExecution = true;
     }
 
-    /**
-     * Ensures the workflow is allowed to start or retry tasks.
-     */
     private void ensureWorkflowAcceptsExecution() {
 
         if (workflowCancellationRequested
@@ -576,9 +486,6 @@ public final class WorkflowExecution {
         }
     }
 
-    /**
-     * Recalculates the overall workflow status.
-     */
     private void updateWorkflowStatus() {
 
         boolean hasFailedTask = false;
@@ -655,9 +562,6 @@ public final class WorkflowExecution {
         }
     }
 
-    /**
-     * Attempt-aware timeout handling.
-     */
     public synchronized boolean timeoutTask(
             String taskId,
             UUID expectedAttemptId,

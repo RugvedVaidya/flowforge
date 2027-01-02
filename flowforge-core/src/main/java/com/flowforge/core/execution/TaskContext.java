@@ -18,9 +18,6 @@ public final class TaskContext {
 
     private final Map<String, TaskResult> predecessorResults;
 
-    /**
-     * Backward-compatible constructor.
-     */
     public TaskContext(
             UUID workflowExecutionId,
             UUID taskExecutionId,
@@ -36,9 +33,6 @@ public final class TaskContext {
         );
     }
 
-    /**
-     * Creates a context with inputs and predecessor task results.
-     */
     public TaskContext(
             UUID workflowExecutionId,
             UUID taskExecutionId,
@@ -78,9 +72,25 @@ public final class TaskContext {
                 "Predecessor results cannot be null"
         );
 
-        this.inputs = Collections.unmodifiableMap(
-                new LinkedHashMap<>(inputs)
-        );
+        Map<String, Object> inputCopy = new LinkedHashMap<>();
+
+        for (Map.Entry<String, Object> entry : inputs.entrySet()) {
+
+            String key = Objects.requireNonNull(
+                    entry.getKey(),
+                    "Input key cannot be null"
+            );
+
+            if (key.isBlank()) {
+                throw new IllegalArgumentException(
+                        "Input key cannot be blank"
+                );
+            }
+
+            inputCopy.put(key, entry.getValue());
+        }
+
+        this.inputs = Collections.unmodifiableMap(inputCopy);
 
         Map<String, TaskResult> resultCopy = new LinkedHashMap<>();
 
@@ -155,16 +165,10 @@ public final class TaskContext {
         return inputs.containsKey(key);
     }
 
-    /**
-     * Returns all successfully published predecessor results.
-     */
     public Map<String, TaskResult> getPredecessorResults() {
         return predecessorResults;
     }
 
-    /**
-     * Retrieves the result published by a specific predecessor.
-     */
     public TaskResult getPredecessorResult(String predecessorTaskId) {
 
         Objects.requireNonNull(
@@ -184,9 +188,6 @@ public final class TaskContext {
         return result;
     }
 
-    /**
-     * Retrieves a specific output from a predecessor.
-     */
     public Object getPredecessorOutput(
             String predecessorTaskId,
             String outputName
@@ -245,9 +246,6 @@ public final class TaskContext {
         );
     }
 
-    /**
-     * Creates the result to publish after successful execution.
-     */
     public TaskResult createResult() {
 
         return new TaskResult(

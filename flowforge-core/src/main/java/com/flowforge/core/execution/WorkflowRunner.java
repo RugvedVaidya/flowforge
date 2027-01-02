@@ -28,6 +28,7 @@ public final class WorkflowRunner {
 
     private final ExecutorService executorService;
     private final RetryScheduler retryScheduler;
+    private final WorkflowExecutionRepository repository;
 
     private final ConcurrentMap<
             WorkflowExecution,
@@ -53,6 +54,18 @@ public final class WorkflowRunner {
             ExecutorService executorService,
             RetryScheduler retryScheduler) {
 
+        this(
+                executorService,
+                retryScheduler,
+                new InMemoryWorkflowExecutionRepository()
+        );
+    }
+
+    public WorkflowRunner(
+            ExecutorService executorService,
+            RetryScheduler retryScheduler,
+            WorkflowExecutionRepository repository) {
+
         this.executorService = Objects.requireNonNull(
                 executorService,
                 "Executor service cannot be null"
@@ -61,6 +74,11 @@ public final class WorkflowRunner {
         this.retryScheduler = Objects.requireNonNull(
                 retryScheduler,
                 "Retry scheduler cannot be null"
+        );
+
+        this.repository = Objects.requireNonNull(
+                repository,
+                "Workflow execution repository cannot be null"
         );
     }
 
@@ -261,6 +279,7 @@ public final class WorkflowRunner {
         validateTimeouts(definition, taskTimeouts);
 
         workflowExecution.beginExecution();
+        persist(workflowExecution);
 
         ConcurrentMap<String, Thread> workers =
                 new ConcurrentHashMap<>();
@@ -315,6 +334,7 @@ public final class WorkflowRunner {
         );
 
         workflowExecution.cancelWorkflow();
+        persist(workflowExecution);
 
         cancelPendingRetries(workflowExecution);
 
@@ -425,6 +445,7 @@ public final class WorkflowRunner {
                                     )) {
 
                                 execution.skipTasks(taskId);
+                                persist(execution);
                             }
                         });
 
@@ -450,6 +471,7 @@ public final class WorkflowRunner {
                 CompletableFuture.runAsync(() -> {
 
                     execution.startTask(taskId);
+                    persist(execution);
 
                     TaskExecution taskExecution =
                             execution.getExecution(taskId);
@@ -495,6 +517,7 @@ public final class WorkflowRunner {
                                                 );
 
                                         if (timedOut) {
+                                            persist(execution);
                                             currentWorker.interrupt();
                                         }
                                     },
@@ -537,10 +560,12 @@ public final class WorkflowRunner {
                                     context.createResult(),
                                     attemptId
                             );
+                            persist(execution);
 
                         } else {
 
                             execution.completeTask(taskId);
+                            persist(execution);
                         }
 
                     } catch (Exception exception) {
@@ -554,6 +579,7 @@ public final class WorkflowRunner {
                         if (execution.isTaskCancellationRequested(taskId)) {
 
                             execution.markTaskCancelled(taskId);
+                            persist(execution);
 
                         } else if (currentStatus == TaskStatus.RETRY_WAITING
                                 || currentStatus == TaskStatus.TIMED_OUT
@@ -571,6 +597,7 @@ public final class WorkflowRunner {
                             }
 
                             execution.failTask(taskId, message);
+                            persist(execution);
                         }
 
                         if (interrupted) {
@@ -674,6 +701,7 @@ public final class WorkflowRunner {
                         }
 
                         execution.prepareTaskRetry(taskId);
+                        persist(execution);
 
                         executeWithRetry(
                                 taskId,
@@ -856,4 +884,9 @@ public final class WorkflowRunner {
 
         return current;
     }
+
+    private void persist(WorkflowExecution execution) {
+        repository.save(execution);
+    }
+
 }

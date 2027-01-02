@@ -218,4 +218,146 @@ class TaskContextTest {
                 )
         );
     }
+
+        @Test
+    void shouldRetrievePredecessorResult() {
+
+        UUID predecessorExecutionId = UUID.randomUUID();
+
+        TaskResult result = new TaskResult(
+                predecessorExecutionId,
+                Map.of("count", 100)
+        );
+
+        TaskContext context = new TaskContext(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "transform",
+                Map.of(),
+                Map.of("extract", result)
+        );
+
+        assertSame(
+                result,
+                context.getPredecessorResult("extract")
+        );
+    }
+
+    @Test
+    void shouldRetrievePredecessorOutput() {
+
+        TaskResult result = new TaskResult(
+                UUID.randomUUID(),
+                Map.of(
+                        "customerCount", 500,
+                        "source", "database"
+                )
+        );
+
+        TaskContext context = new TaskContext(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "transform",
+                Map.of(),
+                Map.of("extract", result)
+        );
+
+        assertEquals(
+                500,
+                context.getPredecessorOutput(
+                        "extract",
+                        "customerCount"
+                )
+        );
+    }
+
+    @Test
+    void shouldSupportMultiplePredecessors() {
+
+        TaskResult first = new TaskResult(
+                UUID.randomUUID(),
+                Map.of("count", 100)
+        );
+
+        TaskResult second = new TaskResult(
+                UUID.randomUUID(),
+                Map.of("count", 200)
+        );
+
+        TaskContext context = new TaskContext(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "aggregate",
+                Map.of(),
+                Map.of(
+                        "taskA", first,
+                        "taskB", second
+                )
+        );
+
+        assertEquals(2, context.getPredecessorResults().size());
+
+        assertEquals(
+                100,
+                context.getPredecessorOutput("taskA", "count")
+        );
+
+        assertEquals(
+                200,
+                context.getPredecessorOutput("taskB", "count")
+        );
+    }
+
+    @Test
+    void shouldRejectUnknownPredecessor() {
+
+        TaskContext context = new TaskContext(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "transform",
+                Map.of(),
+                Map.of()
+        );
+
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> context.getPredecessorResult("unknown")
+        );
+    }
+
+    @Test
+    void shouldReturnImmutablePredecessorResults() {
+
+        TaskResult result = new TaskResult(
+                UUID.randomUUID(),
+                Map.of("count", 10)
+        );
+
+        TaskContext context = new TaskContext(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "transform",
+                Map.of(),
+                Map.of("extract", result)
+        );
+
+        assertThrows(
+                UnsupportedOperationException.class,
+                () -> context.getPredecessorResults().clear()
+        );
+    }
+
+    @Test
+    void shouldPreserveBackwardCompatibleConstructor() {
+
+        TaskContext context = new TaskContext(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "extract",
+                Map.of("region", "India")
+        );
+
+        assertEquals("India", context.getInput("region"));
+        assertTrue(context.getPredecessorResults().isEmpty());
+    }
 }

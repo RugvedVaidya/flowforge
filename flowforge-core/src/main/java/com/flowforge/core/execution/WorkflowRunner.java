@@ -48,6 +48,15 @@ public final class WorkflowRunner {
             CompletableFuture<Void> completion
     ) {}
 
+    /*
+     * Common internal abstraction for both TaskAction
+     * and ContextTaskAction.
+     */
+    @FunctionalInterface
+    private interface TaskInvoker {
+        void execute(TaskContext context) throws Exception;
+    }
+
     public WorkflowRunner(
             ExecutorService executorService,
             RetryScheduler retryScheduler) {
@@ -62,6 +71,10 @@ public final class WorkflowRunner {
                 "Retry scheduler cannot be null"
         );
     }
+
+    // ---------------------------------------------------------
+    // LEGACY EXECUTION API
+    // ---------------------------------------------------------
 
     /**
      * Runs a workflow without execution timeouts.
@@ -80,14 +93,109 @@ public final class WorkflowRunner {
     }
 
     /**
-     * Runs a workflow with optional per-task execution timeouts.
+     * Runs a workflow with optional per-task timeouts.
      *
-     * Tasks absent from the timeout map have no timeout.
+     * Preserves the original TaskAction behavior.
      */
     public CompletableFuture<Void> run(
             WorkflowExecution workflowExecution,
             Map<String, TaskAction> actions,
             Map<String, Duration> taskTimeouts) {
+
+        Objects.requireNonNull(
+                actions,
+                "Task actions cannot be null"
+        );
+
+        Map<String, TaskInvoker> invokers = new HashMap<>();
+
+        actions.forEach((taskId, action) -> {
+
+            Objects.requireNonNull(
+                    action,
+                    "Task action cannot be null: " + taskId
+            );
+
+            invokers.put(
+                    taskId,
+                    context -> action.execute()
+            );
+        });
+
+        return runInternal(
+                workflowExecution,
+                invokers,
+                taskTimeouts,
+                false
+        );
+    }
+
+    // ---------------------------------------------------------
+    // CONTEXT-AWARE EXECUTION API
+    // ---------------------------------------------------------
+
+    /**
+     * Runs a workflow using context-aware task actions.
+     *
+     * Every task receives its own TaskContext.
+     */
+    public CompletableFuture<Void> runWithContext(
+            WorkflowExecution workflowExecution,
+            Map<String, ContextTaskAction> actions) {
+
+        return runWithContext(
+                workflowExecution,
+                actions,
+                Map.of()
+        );
+    }
+
+    /**
+     * Runs a workflow using context-aware task actions
+     * with optional per-task timeouts.
+     */
+    public CompletableFuture<Void> runWithContext(
+            WorkflowExecution workflowExecution,
+            Map<String, ContextTaskAction> actions,
+            Map<String, Duration> taskTimeouts) {
+
+        Objects.requireNonNull(
+                actions,
+                "Context task actions cannot be null"
+        );
+
+        Map<String, TaskInvoker> invokers = new HashMap<>();
+
+        actions.forEach((taskId, action) -> {
+
+            Objects.requireNonNull(
+                    action,
+                    "Context task action cannot be null: " + taskId
+            );
+
+            invokers.put(
+                    taskId,
+                    action::execute
+            );
+        });
+
+        return runInternal(
+                workflowExecution,
+                invokers,
+                taskTimeouts,
+                true
+        );
+    }
+
+    // ---------------------------------------------------------
+    // COMMON WORKFLOW EXECUTION
+    // ---------------------------------------------------------
+
+    private CompletableFuture<Void> runInternal(
+            WorkflowExecution workflowExecution,
+            Map<String, TaskInvoker> actions,
+            Map<String, Duration> taskTimeouts,
+            boolean publishResults) {
 
         Objects.requireNonNull(
                 workflowExecution,
@@ -134,7 +242,8 @@ public final class WorkflowRunner {
                     actions,
                     taskTimeouts,
                     futures,
-                    workers
+                    workers,
+                    publishResults
             );
         }
 
@@ -150,6 +259,10 @@ public final class WorkflowRunner {
                     pendingRetries.remove(workflowExecution);
                 });
     }
+
+    // ---------------------------------------------------------
+    // CANCELLATION
+    // ---------------------------------------------------------
 
     /**
      * Requests workflow cancellation.
@@ -210,6 +323,10 @@ public final class WorkflowRunner {
         }
     }
 
+    // ---------------------------------------------------------
+    // DAG SCHEDULING
+    // ---------------------------------------------------------
+
     /**
      * Recursively schedules task dependencies.
      */
@@ -217,10 +334,11 @@ public final class WorkflowRunner {
             String taskId,
             WorkflowDefinition definition,
             WorkflowExecution execution,
-            Map<String, TaskAction> actions,
+            Map<String, TaskInvoker> actions,
             Map<String, Duration> taskTimeouts,
             Map<String, CompletableFuture<Void>> futures,
-            ConcurrentMap<String, Thread> workers) {
+            ConcurrentMap<String, Thread> workers,
+            boolean publishResults) {
 
         if (futures.containsKey(taskId)) {
             return futures.get(taskId);
@@ -239,7 +357,8 @@ public final class WorkflowRunner {
                                         actions,
                                         taskTimeouts,
                                         futures,
-                                        workers
+                                        workers,
+                                        publishResults
                                 )
                         )
                         .toArray(CompletableFuture<?>[]::new);
@@ -252,7 +371,8 @@ public final class WorkflowRunner {
                                         execution,
                                         actions.get(taskId),
                                         taskTimeouts.get(taskId),
-                                        workers
+                                        workers,
+                                        publishResults
                                 )
                         )
                         .whenComplete((result, throwable) -> {
@@ -275,24 +395,33 @@ public final class WorkflowRunner {
         return taskFuture;
     }
 
+    // ---------------------------------------------------------
+    // TASK EXECUTION AND RETRIES
+    // ---------------------------------------------------------
+
     /**
      * Executes a task and manages its retry lifecycle.
+     *
+     * A fresh TaskContext is created for every attempt.
      */
     private CompletableFuture<Void> executeWithRetry(
             String taskId,
             WorkflowExecution execution,
-            TaskAction action,
+            TaskInvoker action,
             Duration timeout,
-            ConcurrentMap<String, Thread> workers) {
+            ConcurrentMap<String, Thread> workers,
+            boolean publishResults) {
 
         CompletableFuture<Void> executionFuture =
                 CompletableFuture.runAsync(() -> {
 
                     execution.startTask(taskId);
-                    
-                    UUID attemptId = execution
-                        .getExecution(taskId)
-                        .getCurrentAttemptId();
+
+                    TaskExecution taskExecution =
+                            execution.getExecution(taskId);
+
+                    UUID attemptId =
+                            taskExecution.getCurrentAttemptId();
 
                     Thread currentWorker =
                             Thread.currentThread();
@@ -304,19 +433,36 @@ public final class WorkflowRunner {
                     try {
 
                         /*
-                         * Schedule a timeout for this particular attempt.
+                         * Build a fresh context for this attempt.
+                         *
+                         * Previous attempt outputs are never reused.
+                         */
+                        TaskContext context = new TaskContext(
+                                execution.getId(),
+                                taskExecution.getId(),
+                                taskId,
+                                Map.of(),
+                                publishResults
+                                        ? execution.getPredecessorResults(taskId)
+                                        : Map.of()
+                        );
+
+                        /*
+                         * Schedule timeout for this particular attempt.
                          */
                         if (timeout != null) {
 
                             timeoutFuture = retryScheduler.schedule(
                                     () -> {
 
-                                        boolean timedOut =execution.timeoutTask(taskId, attemptId, "Task execution exceeded timeout of " + timeout);
+                                        boolean timedOut =
+                                                execution.timeoutTask(
+                                                        taskId,
+                                                        attemptId,
+                                                        "Task execution exceeded timeout of "
+                                                                + timeout
+                                                );
 
-                                        /*
-                                         * Interrupt only if this timeout
-                                         * successfully changed task state.
-                                         */
                                         if (timedOut) {
                                             currentWorker.interrupt();
                                         }
@@ -332,14 +478,13 @@ public final class WorkflowRunner {
                             currentWorker.interrupt();
                         }
 
-                        action.execute();
+                        action.execute(context);
 
                         TaskStatus currentStatus =
                                 execution.getTaskStatus(taskId);
 
                         /*
-                         * The action may have returned after its timeout.
-                         * Never allow that late return to complete the task.
+                         * Prevent late completion after timeout.
                          */
                         if (currentStatus == TaskStatus.RETRY_WAITING
                                 || currentStatus == TaskStatus.TIMED_OUT) {
@@ -360,8 +505,25 @@ public final class WorkflowRunner {
 
                             execution.markTaskCancelled(taskId);
 
+                        } else if (publishResults) {
+
+                            /*
+                             * Publish outputs only if this attempt
+                             * is still the active successful attempt.
+                             *
+                             * TaskExecution validates attemptId.
+                             */
+                            execution.completeTask(
+                                    taskId,
+                                    context.createResult(),
+                                    attemptId
+                            );
+
                         } else {
 
+                            /*
+                             * Preserve original legacy behavior.
+                             */
                             execution.completeTask(taskId);
                         }
 
@@ -382,8 +544,7 @@ public final class WorkflowRunner {
                                 || currentStatus == TaskStatus.CANCELLED) {
 
                             /*
-                             * Timeout or cancellation already changed
-                             * the task state. Do not overwrite it.
+                             * Preserve timeout/retry/cancellation state.
                              */
 
                         } else {
@@ -406,9 +567,6 @@ public final class WorkflowRunner {
 
                     } finally {
 
-                        /*
-                         * Cancel the timeout timer when the attempt ends.
-                         */
                         if (timeoutFuture != null) {
                             timeoutFuture.cancel(false);
                         }
@@ -419,7 +577,7 @@ public final class WorkflowRunner {
                 }, executorService);
 
         /*
-         * Handles task success, failure and retry scheduling.
+         * Handles success, failure and retry scheduling.
          */
         return executionFuture.handle((result, throwable) -> {
 
@@ -446,7 +604,8 @@ public final class WorkflowRunner {
                         timeout,
                         delay,
                         workers,
-                        retryFuture
+                        retryFuture,
+                        publishResults
                 );
 
                 return retryFuture;
@@ -457,17 +616,19 @@ public final class WorkflowRunner {
         }).thenCompose(Function.identity());
     }
 
-    /**
-     * Schedules a retry and registers its cancellation handle.
-     */
+    // ---------------------------------------------------------
+    // RETRY SCHEDULING
+    // ---------------------------------------------------------
+
     private void scheduleRetry(
             String taskId,
             WorkflowExecution execution,
-            TaskAction action,
+            TaskInvoker action,
             Duration timeout,
             Duration delay,
             ConcurrentMap<String, Thread> workers,
-            CompletableFuture<Void> retryFuture) {
+            CompletableFuture<Void> retryFuture,
+            boolean publishResults) {
 
         ConcurrentMap<String, PendingRetry> retries =
                 pendingRetries.computeIfAbsent(
@@ -506,7 +667,8 @@ public final class WorkflowRunner {
                                 execution,
                                 action,
                                 timeout,
-                                workers
+                                workers,
+                                publishResults
                         ).whenComplete((result, error) -> {
 
                             if (error == null) {
@@ -567,10 +729,10 @@ public final class WorkflowRunner {
         }
     }
 
-    /**
-     * Checks whether any predecessor failed, timed out,
-     * was skipped or was cancelled.
-     */
+    // ---------------------------------------------------------
+    // FAILURE PROPAGATION
+    // ---------------------------------------------------------
+
     private boolean hasUnsuccessfulPredecessor(
             String taskId,
             WorkflowDefinition definition,
@@ -594,9 +756,13 @@ public final class WorkflowRunner {
         return false;
     }
 
+    // ---------------------------------------------------------
+    // VALIDATION
+    // ---------------------------------------------------------
+
     private void validateActions(
             WorkflowDefinition definition,
-            Map<String, TaskAction> actions) {
+            Map<String, TaskInvoker> actions) {
 
         if (!actions.keySet().equals(definition.getTaskIds())) {
 
@@ -614,10 +780,6 @@ public final class WorkflowRunner {
         }
     }
 
-    /**
-     * Timeout configuration may be provided for only some tasks.
-     * Every configured timeout must be strictly positive.
-     */
     private void validateTimeouts(
             WorkflowDefinition definition,
             Map<String, Duration> taskTimeouts) {
@@ -649,6 +811,10 @@ public final class WorkflowRunner {
             }
         }
     }
+
+    // ---------------------------------------------------------
+    // EXCEPTION HANDLING
+    // ---------------------------------------------------------
 
     private Throwable unwrap(Throwable throwable) {
 

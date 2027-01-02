@@ -16,11 +16,35 @@ public final class TaskContext {
     private final Map<String, Object> inputs;
     private final Map<String, Object> outputs;
 
+    private final Map<String, TaskResult> predecessorResults;
+
+    /**
+     * Backward-compatible constructor.
+     */
     public TaskContext(
             UUID workflowExecutionId,
             UUID taskExecutionId,
             String taskId,
             Map<String, Object> inputs
+    ) {
+        this(
+                workflowExecutionId,
+                taskExecutionId,
+                taskId,
+                inputs,
+                Map.of()
+        );
+    }
+
+    /**
+     * Creates a context with inputs and predecessor task results.
+     */
+    public TaskContext(
+            UUID workflowExecutionId,
+            UUID taskExecutionId,
+            String taskId,
+            Map<String, Object> inputs,
+            Map<String, TaskResult> predecessorResults
     ) {
 
         this.workflowExecutionId = Objects.requireNonNull(
@@ -49,8 +73,41 @@ public final class TaskContext {
                 "Task inputs cannot be null"
         );
 
+        Objects.requireNonNull(
+                predecessorResults,
+                "Predecessor results cannot be null"
+        );
+
         this.inputs = Collections.unmodifiableMap(
                 new LinkedHashMap<>(inputs)
+        );
+
+        Map<String, TaskResult> resultCopy = new LinkedHashMap<>();
+
+        for (Map.Entry<String, TaskResult> entry :
+                predecessorResults.entrySet()) {
+
+            String predecessorId = Objects.requireNonNull(
+                    entry.getKey(),
+                    "Predecessor task ID cannot be null"
+            );
+
+            if (predecessorId.isBlank()) {
+                throw new IllegalArgumentException(
+                        "Predecessor task ID cannot be blank"
+                );
+            }
+
+            TaskResult result = Objects.requireNonNull(
+                    entry.getValue(),
+                    "Predecessor result cannot be null: " + predecessorId
+            );
+
+            resultCopy.put(predecessorId, result);
+        }
+
+        this.predecessorResults = Collections.unmodifiableMap(
+                resultCopy
         );
 
         this.outputs = new LinkedHashMap<>();
@@ -96,6 +153,48 @@ public final class TaskContext {
         );
 
         return inputs.containsKey(key);
+    }
+
+    /**
+     * Returns all successfully published predecessor results.
+     */
+    public Map<String, TaskResult> getPredecessorResults() {
+        return predecessorResults;
+    }
+
+    /**
+     * Retrieves the result published by a specific predecessor.
+     */
+    public TaskResult getPredecessorResult(String predecessorTaskId) {
+
+        Objects.requireNonNull(
+                predecessorTaskId,
+                "Predecessor task ID cannot be null"
+        );
+
+        TaskResult result = predecessorResults.get(predecessorTaskId);
+
+        if (result == null) {
+            throw new IllegalArgumentException(
+                    "Predecessor result does not exist: "
+                            + predecessorTaskId
+            );
+        }
+
+        return result;
+    }
+
+    /**
+     * Retrieves a specific output from a predecessor.
+     */
+    public Object getPredecessorOutput(
+            String predecessorTaskId,
+            String outputName
+    ) {
+
+        TaskResult result = getPredecessorResult(predecessorTaskId);
+
+        return result.getOutput(outputName);
     }
 
     public void setOutput(String key, Object value) {
@@ -146,6 +245,9 @@ public final class TaskContext {
         );
     }
 
+    /**
+     * Creates the result to publish after successful execution.
+     */
     public TaskResult createResult() {
 
         return new TaskResult(

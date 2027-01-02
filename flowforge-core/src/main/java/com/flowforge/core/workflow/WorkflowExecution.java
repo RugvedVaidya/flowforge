@@ -580,4 +580,12 @@ public final class WorkflowExecution {
 
         return timedOut;
     }
+
+    public synchronized boolean isWorkflowCancellationRequested() {
+        return workflowCancellationRequested;
+    }
+
+    public synchronized boolean isManagedExecution() {
+        return managedExecution;
+    }
 }

@@ -3,6 +3,7 @@ package com.flowforge.core.execution;
 
 import com.flowforge.core.workflow.WorkflowDefinition;
 import com.flowforge.core.workflow.WorkflowExecution;
+import com.flowforge.core.workflow.WorkflowExecutionSnapshot;
 import com.flowforge.core.workflow.WorkflowStatus;
 
 import java.time.Duration;
@@ -886,7 +887,6 @@ public final class WorkflowRunner {
     }
 
     private void persist(WorkflowExecution execution) {
-        repository.save(execution);
+        repository.save(WorkflowExecutionSnapshot.from(execution));
     }
-
 }

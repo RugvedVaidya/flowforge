@@ -1,7 +1,7 @@
 
 package com.flowforge.core.execution;
 
-import com.flowforge.core.workflow.WorkflowExecution;
+import com.flowforge.core.workflow.WorkflowExecutionSnapshot;
 
 import java.util.Objects;
 import java.util.Optional;
@@ -9,43 +9,54 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
-/**
- * Thread-safe in-memory implementation of WorkflowExecutionRepository.
- *
- * Executions are stored using their unique execution IDs.
- * Data is lost when the application shuts down.
- */
 public final class InMemoryWorkflowExecutionRepository
         implements WorkflowExecutionRepository {
 
-    private final ConcurrentMap<UUID, WorkflowExecution> executions =
+    private final ConcurrentMap<UUID, WorkflowExecutionSnapshot> snapshots =
             new ConcurrentHashMap<>();
 
     @Override
-    public void save(WorkflowExecution execution) {
-        Objects.requireNonNull(execution, "Workflow execution cannot be null");
+    public void save(WorkflowExecutionSnapshot snapshot) {
 
-        executions.put(execution.getId(), execution);
+        Objects.requireNonNull(
+                snapshot,
+                "Workflow execution snapshot cannot be null"
+        );
+
+        snapshots.put(snapshot.getId(), snapshot);
     }
 
     @Override
-    public Optional<WorkflowExecution> findById(UUID executionId) {
-        Objects.requireNonNull(executionId, "Execution ID cannot be null");
+    public Optional<WorkflowExecutionSnapshot> findById(
+            UUID executionId) {
 
-        return Optional.ofNullable(executions.get(executionId));
+        Objects.requireNonNull(
+                executionId,
+                "Execution ID cannot be null"
+        );
+
+        return Optional.ofNullable(snapshots.get(executionId));
     }
 
     @Override
     public boolean existsById(UUID executionId) {
-        Objects.requireNonNull(executionId, "Execution ID cannot be null");
 
-        return executions.containsKey(executionId);
+        Objects.requireNonNull(
+                executionId,
+                "Execution ID cannot be null"
+        );
+
+        return snapshots.containsKey(executionId);
     }
 
     @Override
     public void deleteById(UUID executionId) {
-        Objects.requireNonNull(executionId, "Execution ID cannot be null");
 
-        executions.remove(executionId);
+        Objects.requireNonNull(
+                executionId,
+                "Execution ID cannot be null"
+        );
+
+        snapshots.remove(executionId);
     }
 }

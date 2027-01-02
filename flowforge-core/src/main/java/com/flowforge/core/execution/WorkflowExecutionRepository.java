@@ -1,39 +1,31 @@
 
 package com.flowforge.core.execution;
 
-import com.flowforge.core.workflow.WorkflowExecution;
+import com.flowforge.core.workflow.WorkflowExecutionSnapshot;
 
 import java.util.Optional;
 import java.util.UUID;
 
-/**
- * Defines the persistence contract for workflow executions.
- *
- * Implementations may store executions in memory, a relational
- * database, or another durable storage system.
- */
 public interface WorkflowExecutionRepository {
 
     /**
-     * Saves a workflow execution.
-     *
-     * If an execution with the same ID already exists,
-     * its stored representation should be updated.
+     * Saves a point-in-time snapshot of a workflow execution.
+     * An existing snapshot with the same execution ID is replaced.
      */
-    void save(WorkflowExecution execution);
+    void save(WorkflowExecutionSnapshot snapshot);
 
     /**
-     * Retrieves a workflow execution by its unique ID.
+     * Finds the latest saved snapshot for an execution.
      */
-    Optional<WorkflowExecution> findById(UUID executionId);
+    Optional<WorkflowExecutionSnapshot> findById(UUID executionId);
 
     /**
-     * Checks whether an execution exists.
+     * Checks whether a snapshot exists for the execution ID.
      */
     boolean existsById(UUID executionId);
 
     /**
-     * Deletes an execution by its unique ID.
+     * Deletes the saved snapshot for the execution ID.
      */
     void deleteById(UUID executionId);
 }

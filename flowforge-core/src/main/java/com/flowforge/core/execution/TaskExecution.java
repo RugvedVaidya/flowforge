@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 public final class TaskExecution {
@@ -24,6 +25,11 @@ public final class TaskExecution {
     private Instant finishedAt;
     private String failureMessage;
     private boolean cancellationRequested;
+
+    /*
+     * Published only after a successful attempt.
+     */
+    private TaskResult result;
 
     public TaskExecution(
             TaskDefinition taskDefinition,
@@ -45,6 +51,7 @@ public final class TaskExecution {
         this.attempts = new ArrayList<>();
         this.status = TaskStatus.PENDING;
         this.cancellationRequested = false;
+        this.result = null;
     }
 
     public TaskExecution(TaskDefinition taskDefinition) {
@@ -58,10 +65,9 @@ public final class TaskExecution {
                 )
         );
     }
+
     public synchronized void markReady() {
-
         requireStatus(TaskStatus.PENDING);
-
         this.status = TaskStatus.READY;
     }
 
@@ -80,7 +86,6 @@ public final class TaskExecution {
         );
 
         attempt.start();
-
         attempts.add(attempt);
 
         if (startedAt == null) {
@@ -90,6 +95,12 @@ public final class TaskExecution {
         status = TaskStatus.RUNNING;
     }
 
+    /**
+     * Completes a task without publishing a result.
+     *
+     * Retained for backward compatibility with existing
+     * TaskExecution and WorkflowExecution callers.
+     */
     public synchronized void complete() {
 
         requireStatus(TaskStatus.RUNNING);
@@ -100,10 +111,67 @@ public final class TaskExecution {
             );
         }
 
+        completeCurrentAttempt();
+    }
+
+    /**
+     * Completes a task and atomically publishes its result.
+     *
+     * The expected attempt ID prevents an outdated worker
+     * from publishing results after a newer attempt has started.
+     */
+    public synchronized void complete(
+            TaskResult result,
+            UUID expectedAttemptId) {
+
+        Objects.requireNonNull(
+                result,
+                "Task result cannot be null"
+        );
+
+        Objects.requireNonNull(
+                expectedAttemptId,
+                "Expected attempt ID cannot be null"
+        );
+
+        requireStatus(TaskStatus.RUNNING);
+
+        if (cancellationRequested) {
+            throw new IllegalStateException(
+                    "Cannot complete a task with cancellation requested"
+            );
+        }
+
+        if (!id.equals(result.getTaskExecutionId())) {
+            throw new IllegalArgumentException(
+                    "Task result belongs to a different task execution"
+            );
+        }
+
+        if (!getCurrentAttemptId().equals(expectedAttemptId)) {
+            throw new IllegalStateException(
+                    "Cannot publish a result from a stale attempt"
+            );
+        }
+
+        this.result = result;
+
+        completeCurrentAttempt();
+    }
+
+    private void completeCurrentAttempt() {
+
         getCurrentAttempt().complete();
 
         status = TaskStatus.COMPLETED;
         finishedAt = Instant.now();
+    }
+
+    /**
+     * Returns the successful task result, if one has been published.
+     */
+    public synchronized Optional<TaskResult> getResult() {
+        return Optional.ofNullable(result);
     }
 
     public synchronized void fail(String failureMessage) {
@@ -127,11 +195,8 @@ public final class TaskExecution {
         this.failureMessage = failureMessage;
 
         if (retryPolicy.canRetry(attempts.size())) {
-
             status = TaskStatus.RETRY_WAITING;
-
         } else {
-
             status = TaskStatus.FAILED;
             finishedAt = Instant.now();
         }
@@ -139,13 +204,9 @@ public final class TaskExecution {
 
     /**
      * Marks the current running attempt as timed out.
-     *
-     * If retries remain, the task enters RETRY_WAITING.
-     * Otherwise, the task becomes TIMED_OUT.
-     *
-     * Returns false if the task is no longer running.
      */
     public synchronized boolean timeOut(String timeoutMessage) {
+
         if (status != TaskStatus.RUNNING || cancellationRequested) {
             return false;
         }
@@ -153,10 +214,13 @@ public final class TaskExecution {
         return timeOut(getCurrentAttemptId(), timeoutMessage);
     }
 
+    /**
+     * Attempt-aware timeout handling.
+     */
     public synchronized boolean timeOut(
             UUID expectedAttemptId,
-            String timeoutMessage
-    ) {
+            String timeoutMessage) {
+
         if (status != TaskStatus.RUNNING || cancellationRequested) {
             return false;
         }
@@ -211,9 +275,6 @@ public final class TaskExecution {
         );
     }
 
-    /**
-     * Immediately cancels a task that has not started.
-     */
     public synchronized void cancel() {
 
         if (status != TaskStatus.PENDING
@@ -230,11 +291,6 @@ public final class TaskExecution {
         finishedAt = Instant.now();
     }
 
-    /**
-     * Requests cancellation of a running task.
-     * The runner must interrupt the worker and call markCancelled()
-     * after the worker stops.
-     */
     public synchronized void requestCancellation() {
 
         requireStatus(TaskStatus.RUNNING);
@@ -252,9 +308,6 @@ public final class TaskExecution {
         return cancellationRequested;
     }
 
-    /**
-     * Finalizes cancellation after a running worker has stopped.
-     */
     public synchronized void markCancelled() {
 
         requireStatus(TaskStatus.RUNNING);
@@ -271,9 +324,6 @@ public final class TaskExecution {
         finishedAt = Instant.now();
     }
 
-    /**
-     * Skips a task that has not started.
-     */
     public synchronized void skip() {
 
         requireStatus(TaskStatus.PENDING);
@@ -336,7 +386,7 @@ public final class TaskExecution {
     public synchronized int getAttemptCount() {
         return attempts.size();
     }
-    
+
     public synchronized String getFailureMessage() {
         return failureMessage;
     }
@@ -349,8 +399,11 @@ public final class TaskExecution {
     }
 
     public synchronized UUID getCurrentAttemptId() {
+
         if (attempts.isEmpty()) {
-            throw new IllegalStateException("Task has no execution attempts");
+            throw new IllegalStateException(
+                    "Task has no execution attempts"
+            );
         }
 
         return attempts.get(attempts.size() - 1).getId();
